@@ -1,0 +1,42 @@
+# ينسخ التفاسير إلى المخزن مضغوطة (ملف لكل سورة). يعمل عند تغيير ملف tafsir-queue.txt
+name: mirror-tafsir
+on:
+  push:
+    branches: [main]
+    paths: ['tafsir-queue.txt']
+  workflow_dispatch: {}
+concurrency:
+  group: mirror-tafsir
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.q.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: q
+        run: |
+          ids=$(grep -v '^#' tafsir-queue.txt | grep -v '^$' | python3 -c "import sys,json;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))")
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+  mirror:
+    needs: plan
+    if: ${{ needs.plan.outputs.ids != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        id: ${{ fromJson(needs.plan.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mirror
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          RID: ${{ matrix.id }}
+        run: |
+          pip install -q awscli zopfli
+          python3 tools/tafsir_job.py "$RID"
