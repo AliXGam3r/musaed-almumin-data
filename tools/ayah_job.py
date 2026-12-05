@@ -24,8 +24,14 @@ def get(n):
     for a in range(4):
         r = subprocess.run(['curl', '-sfL', '--retry', '3', '-o', p, base + n + '.mp3'])
         if r.returncode == 0 and os.path.getsize(p) > 200: return
+    if k.startswith('warsh/'):
+        # this source numbers a few surahs differently; keep the files that exist
+        if os.path.exists(p): os.remove(p)
+        return
     raise SystemExit(f'download failed {k} {n}')
 with cf.ThreadPoolExecutor(8) as ex: list(ex.map(get, names))
+names = [n for n in names if os.path.exists(f'src/{n}.mp3') and os.path.getsize(f'src/{n}.mp3') > 200]
+if len(names) < 6000: raise SystemExit(f'too few files for {k}: {len(names)}')
 def enc(n):
     o = f'out/{n}.ogg'
     r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', f'src/{n}.mp3', '-vn', '-ac', '1', '-c:a', 'libopus', '-b:a', '32k',
