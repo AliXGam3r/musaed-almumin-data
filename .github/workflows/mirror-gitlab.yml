@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch: {}
+concurrency:
+  group: mirror-gitlab
+  cancel-in-progress: false
 jobs:
   mirror:
     runs-on: ubuntu-latest
@@ -17,4 +20,6 @@ jobs:
           GITLAB_REPO: ${{ secrets.GITLAB_REPO }}
         run: |
           if [ -z "$GITLAB_TOKEN" ] || [ -z "$GITLAB_REPO" ]; then echo "GITLAB_TOKEN / GITLAB_REPO secrets are not set"; exit 1; fi
-          git push "https://oauth2:${GITLAB_TOKEN}@gitlab.com/${GITLAB_REPO}.git" HEAD:main
+          # انسخ أحدث نسخة من الفرع، حتى لو بدأ هذا التشغيل من رفعٍ أقدم
+          git fetch origin main
+          git push "https://oauth2:${GITLAB_TOKEN}@gitlab.com/${GITLAB_REPO}.git" origin/main:main
