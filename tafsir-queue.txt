@@ -1,7 +1,10 @@
 # مفاتيح التفاسير المطلوب نسخها إلى المخزن
 ar-tafsir-muyassar
 ar-tafsir-al-mukhtasar
+ar-tafseer-al-saddi
+ar-tafsir-al-baghawi
 ar-tafsir-al-wasit
 ar-tafsir-ibn-kathir
 ar-tafseer-al-qurtubi
 ar-tafsir-al-tabari
+# v2
