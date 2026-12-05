@@ -1,0 +1,42 @@
+# يضغط تلاوات القرّاء (Opus 32k) ويرفعها إلى مخزن الصوتيات. يعمل عند تغيير ملف audio-queue.txt
+name: compress-audio
+on:
+  push:
+    branches: [main]
+    paths: ['audio-queue.txt']
+  workflow_dispatch: {}
+concurrency:
+  group: compress-audio
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.q.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: q
+        run: |
+          ids=$(grep -v '^#' audio-queue.txt | grep -v '^$' | python3 -c "import sys,json;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))")
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+  encode:
+    needs: plan
+    if: ${{ needs.plan.outputs.ids != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        id: ${{ fromJson(needs.plan.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null && pip install -q awscli
+      - name: Encode and upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          RID: ${{ matrix.id }}
+        run: python3 tools/audio_job.py "$RID"
