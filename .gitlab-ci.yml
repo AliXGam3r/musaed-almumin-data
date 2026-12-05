@@ -1,0 +1,11 @@
+# ينشر الملفات على GitLab Pages
+pages:
+  image: alpine:latest
+  script:
+    - mkdir public
+    - cp -r manifest.json recitations.*.json riw fonts qcf tim public/
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
