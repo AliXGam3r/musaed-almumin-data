@@ -1,2 +1,19 @@
 # مجلدات قرّاء الآيات المطلوب ضغطهم ورفعهم، واحد في كل سطر
-Saood_ash-Shuraym_128kbps
+Alafasy_128kbps
+Husary_128kbps
+Minshawy_Murattal_128kbps
+Abdul_Basit_Murattal_192kbps
+MaherAlMuaiqly128kbps
+Abdurrahmaan_As-Sudais_192kbps
+Abu_Bakr_Ash-Shaatree_128kbps
+Hudhaify_128kbps
+Yasser_Ad-Dussary_128kbps
+Muhammad_Ayyoub_128kbps
+Nasser_Alqatami_128kbps
+Abdul_Basit_Mujawwad_128kbps
+Minshawy_Mujawwad_192kbps
+Husary_Mujawwad_64kbps
+Husary_Muallim_128kbps
+warsh/warsh_ibrahim_aldosary_128kbps
+warsh/warsh_Abdul_Basit_128kbps
+warsh/warsh_yassin_al_jazaery_64kbps
