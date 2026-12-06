@@ -1,0 +1,15 @@
+packages:
+  - name: api
+    environment:
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
+      LIVEKIT_HOST: "musaid-mumin-cc8caduc.livekit.cloud"
+      FIREBASE_SA_B64: "${FIREBASE_SA_B64}"
+      FB_KEY: "AIzaSyBqrNWIo1F_b_RBadCjVTyjVzw9n6FJPH4"
+    functions:
+      - name: v1
+        runtime: nodejs:18
+        web: true
+        limits:
+          timeout: 15000
+          memory: 256

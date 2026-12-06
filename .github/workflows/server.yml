@@ -1,0 +1,25 @@
+name: deploy-server
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/server.yml']
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DO_TOKEN }}
+      - name: Deploy functions
+        env:
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+        run: |
+          export FIREBASE_SA_B64="$(printf '%s' "$FIREBASE_SA" | base64 -w0)"
+          doctl serverless install
+          doctl serverless connect fn-864cf6bb-61ee-4891-bae4-d0d70cbe673b
+          doctl serverless deploy server
+          doctl serverless functions get api/v1 --url

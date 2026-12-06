@@ -1,0 +1,111 @@
+/* مساعد المؤمن: خادم الحسابات وغرفة التسميع (دالة واحدة، بلا مكتبات) */
+const crypto = require('crypto');
+const E = process.env, PID = 'musaed-almumin';
+const FS = `https://firestore.googleapis.com/v1/projects/${PID}/databases/(default)/documents`;
+const IDT = 'https://identitytoolkit.googleapis.com/v1';
+const QUOTA = 30, MAXP = 3, DUR = [10, 15, 20, 25, 30];
+const b64u = b => Buffer.from(b).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+const out = (code, o) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: o });
+const bad = (m, c) => { const e = new Error(m); e.code = c || 400; return e; };
+let SA = null, GT = null, GTX = 0;
+async function gtok() {
+  if (GT && Date.now() < GTX) return GT;
+  if (!SA) SA = JSON.parse(Buffer.from(E.FIREBASE_SA_B64 || '', 'base64').toString('utf8'));
+  const now = Math.floor(Date.now() / 1000);
+  const h = b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT' })), p = b64u(JSON.stringify({ iss: SA.client_email, scope: 'https://www.googleapis.com/auth/cloud-platform', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+  const sig = b64u(crypto.createSign('RSA-SHA256').update(h + '.' + p).sign(SA.private_key));
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + h + '.' + p + '.' + sig });
+  const j = await r.json(); if (!j.access_token) throw bad('SERVER_AUTH', 500);
+  GT = j.access_token; GTX = Date.now() + 3300000; return GT;
+}
+const enc = v => v === null ? { nullValue: null } : Array.isArray(v) ? { arrayValue: { values: v.map(enc) } } : typeof v === 'boolean' ? { booleanValue: v } : typeof v === 'number' ? { integerValue: String(Math.round(v)) } : typeof v === 'object' ? { mapValue: { fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)])) } } : { stringValue: String(v) };
+const dec = v => !v ? null : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? +v.integerValue : 'booleanValue' in v ? v.booleanValue : 'arrayValue' in v ? (v.arrayValue.values || []).map(dec) : 'mapValue' in v ? Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, dec(x)])) : null;
+const docOf = j => { const o = {}; for (const k in (j.fields || {})) o[k] = dec(j.fields[k]); return o; };
+async function fs(method, path, body) {
+  const r = await fetch(FS + path, { method, headers: { Authorization: 'Bearer ' + await gtok(), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 404) return null; const j = await r.json().catch(() => ({})); if (!r.ok) throw bad('DB', 500); return j;
+}
+const fsGet = async p => { const j = await fs('GET', '/' + p); return j ? docOf(j) : null; };
+const fsSet = (p, o) => fs('PATCH', '/' + p + '?' + Object.keys(o).map(k => 'updateMask.fieldPaths=' + encodeURIComponent(k)).join('&'), { fields: Object.fromEntries(Object.entries(o).map(([k, v]) => [k, enc(v)])) });
+/* تحقق من هوية المتصل برمز Firebase */
+async function who(idToken) {
+  if (!idToken) throw bad('AUTH', 401);
+  const r = await fetch(`${IDT}/accounts:lookup?key=${E.FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) });
+  const j = await r.json().catch(() => ({})), u = j.users && j.users[0];
+  if (!u) throw bad('AUTH', 401); if (!u.emailVerified) throw bad('UNVERIFIED', 403);
+  return { uid: u.localId, name: (u.displayName || '').slice(0, 40) || 'مستخدم' };
+}
+/* LiveKit */
+function lkJwt(grant, sub, name, ttl) {
+  const now = Math.floor(Date.now() / 1000), h = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const p = b64u(JSON.stringify(Object.assign({ iss: E.LIVEKIT_API_KEY, nbf: now - 5, exp: now + (ttl || 600), video: grant }, sub ? { sub, name } : {})));
+  return h + '.' + p + '.' + b64u(crypto.createHmac('sha256', E.LIVEKIT_API_SECRET).update(h + '.' + p).digest());
+}
+async function lk(method, body, room) {
+  const r = await fetch(`https://${E.LIVEKIT_HOST}/twirp/livekit.RoomService/${method}`, { method: 'POST', headers: { Authorization: 'Bearer ' + lkJwt({ roomCreate: true, roomList: true, roomAdmin: true, room }), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) { const e = bad('LK', 502); e.lk = j; throw e; } return j;
+}
+const mkey = () => new Date().toISOString().slice(0, 7);
+const usedOf = (u, now) => { const q = (u && u.rq) || {}; let used = q.m === mkey() ? (q.used || 0) : 0; return used; };
+/* تسوية غرفة سابقة لم تُغلق: تُحسب مدتها الفعلية بحد أقصى مدتها المحجوزة */
+async function settle(uid, u) {
+  const q = (u && u.rq) || {}; if (!q.open) return usedOf(u);
+  const used = usedOf(u) + Math.max(1, Math.min(q.open.mins, Math.ceil((Math.min(Date.now(), q.open.ends) - q.open.start) / 60000)));
+  await fsSet('quota/' + uid, { rq: { m: mkey(), used } }); return used;
+}
+const OPS = {
+  async login_phone(a) {
+    const phone = String(a.phone || '').replace(/[^\d+]/g, ''), pass = String(a.password || '');
+    if (!/^\+\d{8,15}$/.test(phone) || pass.length < 6) throw bad('INVALID_LOGIN_CREDENTIALS');
+    const q = await fs('POST', ':runQuery', { structuredQuery: { from: [{ collectionId: 'users' }], where: { fieldFilter: { field: { fieldPath: 'phone' }, op: 'EQUAL', value: { stringValue: phone } } }, limit: 2 } });
+    const hit = (q || []).filter(x => x.document); if (hit.length !== 1) throw bad('INVALID_LOGIN_CREDENTIALS');
+    const uid = hit[0].document.name.split('/').pop();
+    const lr = await fetch(`${IDT}/projects/${PID}/accounts:lookup`, { method: 'POST', headers: { Authorization: 'Bearer ' + await gtok(), 'Content-Type': 'application/json' }, body: JSON.stringify({ localId: [uid] }) });
+    const lu = ((await lr.json().catch(() => ({}))).users || [])[0]; if (!lu || !lu.email) throw bad('INVALID_LOGIN_CREDENTIALS');
+    const r = await fetch(`${IDT}/accounts:signInWithPassword?key=${E.FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: lu.email, password: pass, returnSecureToken: true }) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw bad(/TOO_MANY/.test((j.error || {}).message || '') ? 'TOO_MANY_ATTEMPTS_TRY_LATER' : 'INVALID_LOGIN_CREDENTIALS');
+    return { localId: j.localId, email: j.email, displayName: j.displayName || '', idToken: j.idToken, refreshToken: j.refreshToken, expiresIn: j.expiresIn, emailVerified: !!lu.emailVerified };
+  },
+  async quota(a) { const me = await who(a.idToken), u = await fsGet('quota/' + me.uid); const q = (u && u.rq) || {}; return { quota: QUOTA, used: usedOf(u), open: q.open && q.open.ends > Date.now() ? q.open.code : null }; },
+  async room_create(a) {
+    const me = await who(a.idToken), mins = +a.mins; if (!DUR.includes(mins)) throw bad('BAD_MINS');
+    const u = await fsGet('quota/' + me.uid), used = await settle(me.uid, u);
+    if (used + mins > QUOTA) { const e = bad('QUOTA', 402); e.extra = { left: Math.max(0, QUOTA - used) }; throw e; }
+    let code = ''; for (let i = 0; i < 6; i++) { code = String(crypto.randomInt(100000, 1000000)); const ex = await fsGet('rooms/' + code); if (!ex || ex.ends < Date.now()) break; code = ''; }
+    if (!code) throw bad('BUSY', 503);
+    const now = Date.now(), ends = now + mins * 60000;
+    await lk('CreateRoom', { name: code, emptyTimeout: 180, departureTimeout: 180, maxParticipants: MAXP }, code);
+    await fsSet('rooms/' + code, { owner: me.uid, ownerName: me.name, mins, start: now, ends, page: Math.max(1, Math.min(604, +a.page || 1)), mic: '', closed: false });
+    await fsSet('quota/' + me.uid, { rq: { m: mkey(), used, open: { code, start: now, ends, mins } } });
+    return { code, ends, mins, owner: true, url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true }, me.uid, me.name, mins * 60 + 120), left: QUOTA - used - mins };
+  },
+  async room_join(a) {
+    const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''), r = code.length === 6 ? await fsGet('rooms/' + code) : null;
+    if (!r || r.closed || r.ends < Date.now() + 5000) throw bad('NO_ROOM', 404);
+    const owner = r.owner === me.uid;
+    if (!owner) { const ps = (await lk('ListParticipants', { room: code }, code)).participants || []; if (!ps.some(p => p.identity === me.uid) && ps.length >= MAXP) throw bad('FULL', 409); }
+    return { code, ends: r.ends, mins: r.mins, owner, ownerId: r.owner, ownerName: r.ownerName, page: r.page, mic: r.mic || '', url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: owner || r.mic === me.uid, canSubscribe: true, canPublishData: true }, me.uid, me.name, Math.ceil((r.ends - Date.now()) / 1000) + 120) };
+  },
+  /* صاحب الغرفة يفتح ميكروفون قارئ واحد ويغلق غيره. target فارغ = إغلاق الجميع */
+  async room_mic(a) {
+    const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
+    const ps = (await lk('ListParticipants', { room: code }, code)).participants || [], target = String(a.target || '');
+    for (const p of ps) { if (p.identity === r.owner) continue; await lk('UpdateParticipant', { room: code, identity: p.identity, permission: { canSubscribe: true, canPublishData: true, canPublish: p.identity === target } }, code); }
+    await fsSet('rooms/' + code, { mic: target }); return { mic: target };
+  },
+  async room_page(a) { const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403); await fsSet('rooms/' + code, { page: Math.max(1, Math.min(604, +a.page || 1)) }); return {}; },
+  async room_end(a) {
+    const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
+    try { await lk('DeleteRoom', { room: code }, code); } catch (e) { }
+    await fsSet('rooms/' + code, { closed: true, ends: Math.min(r.ends, Date.now()) });
+    const u = await fsGet('quota/' + me.uid); if (u && u.rq && u.rq.open && u.rq.open.code === code) u.rq.open.ends = Math.min(u.rq.open.ends, Date.now());
+    const used = await settle(me.uid, u); return { used, left: Math.max(0, QUOTA - used) };
+  }
+};
+exports.main = async args => {
+  try {
+    if ((args.__ow_method || '').toLowerCase() === 'options') return out(204, {});
+    const f = OPS[args.op]; if (!f) return out(200, { ok: true, v: 1 });
+    return out(200, await f(args));
+  } catch (e) { if (!e.code || e.code >= 500) console.error(e.message, e.lk || '', e.stack); return out(e.code || 500, Object.assign({ error: e.code ? e.message : 'SERVER' }, e.extra || {})); }
+};
