@@ -54,6 +54,7 @@ async function settle(uid, u) {
   await fsSet('quota/' + uid, { rq: { m: mkey(), used } }); return used;
 }
 const OPS = {
+  async health() { let l = false, d = false; try { await lk('ListRooms', {}); l = true; } catch (e) { } try { await fsGet('rooms/000000'); d = true; } catch (e) { } return { lk: l, db: d }; },
   async login_phone(a) {
     const phone = String(a.phone || '').replace(/[^\d+]/g, ''), pass = String(a.password || '');
     if (!/^\+\d{8,15}$/.test(phone) || pass.length < 6) throw bad('INVALID_LOGIN_CREDENTIALS');
