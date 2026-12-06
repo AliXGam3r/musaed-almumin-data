@@ -33,7 +33,7 @@ async function who(idToken) {
   const r = await fetch(`${IDT}/accounts:lookup?key=${E.FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) });
   const j = await r.json().catch(() => ({})), u = j.users && j.users[0];
   if (!u) throw bad('AUTH', 401); if (!u.emailVerified) throw bad('UNVERIFIED', 403);
-  return { uid: u.localId, name: (u.displayName || '').slice(0, 40) || 'مستخدم' };
+  return { uid: u.localId, email: (u.email || '').toLowerCase(), name: (u.displayName || '').slice(0, 40) || 'مستخدم' };
 }
 /* LiveKit */
 function lkJwt(grant, sub, name, ttl) {
@@ -53,7 +53,13 @@ async function settle(uid, u) {
   const used = usedOf(u) + Math.max(1, Math.min(q.open.mins, Math.ceil((Math.min(Date.now(), q.open.ends) - q.open.start) / 60000)));
   await fsSet('quota/' + uid, { rq: { m: mkey(), used } }); return used;
 }
+const SECS = ['mushaf', 'listen', 'tsm', 'taj', 'taf', 'room', 'acc'], STS = ['ok', 'issue', 'maint', 'off'];
+const isAdmin = me => (E.ADMINS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean).includes(me.email);
+async function gate(k) { const c = await fsGet('config/status'); const x = c && c[k]; if (x && (x.st === 'maint' || x.st === 'off')) { const e = bad('MAINT', 503); e.extra = { msg: x.msg || '' }; throw e; } }
 const OPS = {
+  /* حالة الأقسام: يقرؤها الجميع، ويغيّرها المشرف فقط */
+  async status(a) { const c = (await fsGet('config/status')) || {}, s = {}; for (const k of SECS) if (c[k] && c[k].st && c[k].st !== 'ok') s[k] = { st: c[k].st, msg: String(c[k].msg || '').slice(0, 200) }; let admin = false; if (a.idToken) { try { admin = isAdmin(await who(a.idToken)); } catch (e) { } } return { s, admin, t: Date.now() }; },
+  async status_set(a) { const me = await who(a.idToken); if (!isAdmin(me)) throw bad('FORBIDDEN', 403); if (!SECS.includes(a.key) || !STS.includes(a.st)) throw bad('BAD'); await fsSet('config/status', { [a.key]: { st: a.st, msg: String(a.msg || '').slice(0, 200), at: Date.now(), by: me.email } }); return OPS.status({}); },
   async health() { let l = false, d = false; try { await lk('ListRooms', {}); l = true; } catch (e) { } try { await fsGet('rooms/000000'); d = true; } catch (e) { } return { lk: l, db: d }; },
   async login_phone(a) {
     const phone = String(a.phone || '').replace(/[^\d+]/g, ''), pass = String(a.password || '');
@@ -69,7 +75,7 @@ const OPS = {
   },
   async quota(a) { const me = await who(a.idToken), u = await fsGet('quota/' + me.uid); const q = (u && u.rq) || {}; return { quota: QUOTA, used: usedOf(u), open: q.open && q.open.ends > Date.now() ? q.open.code : null }; },
   async room_create(a) {
-    const me = await who(a.idToken), mins = +a.mins; if (!DUR.includes(mins)) throw bad('BAD_MINS');
+    await gate('room'); const me = await who(a.idToken), mins = +a.mins; if (!DUR.includes(mins)) throw bad('BAD_MINS');
     const u = await fsGet('quota/' + me.uid), used = await settle(me.uid, u);
     if (used + mins > QUOTA) { const e = bad('QUOTA', 402); e.extra = { left: Math.max(0, QUOTA - used) }; throw e; }
     let code = ''; for (let i = 0; i < 6; i++) { code = String(crypto.randomInt(100000, 1000000)); const ex = await fsGet('rooms/' + code); if (!ex || ex.ends < Date.now()) break; code = ''; }
@@ -81,7 +87,7 @@ const OPS = {
     return { code, ends, mins, owner: true, url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true }, me.uid, me.name, mins * 60 + 120), left: QUOTA - used - mins };
   },
   async room_join(a) {
-    const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''), r = code.length === 6 ? await fsGet('rooms/' + code) : null;
+    await gate('room'); const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''), r = code.length === 6 ? await fsGet('rooms/' + code) : null;
     if (!r || r.closed || r.ends < Date.now() + 5000) throw bad('NO_ROOM', 404);
     const owner = r.owner === me.uid;
     if (!owner) { const ps = (await lk('ListParticipants', { room: code }, code)).participants || []; if (!ps.some(p => p.identity === me.uid) && ps.length >= MAXP) throw bad('FULL', 409); }

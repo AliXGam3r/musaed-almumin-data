@@ -5,6 +5,7 @@ packages:
       LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
       LIVEKIT_HOST: "musaid-mumin-cc8caduc.livekit.cloud"
       FIREBASE_SA_B64: "${FIREBASE_SA_B64}"
+      ADMINS: "alixgam3r@gmail.com,vexillesllc@gmail.com"
       FB_KEY: "AIzaSyBqrNWIo1F_b_RBadCjVTyjVzw9n6FJPH4"
     functions:
       - name: v1
