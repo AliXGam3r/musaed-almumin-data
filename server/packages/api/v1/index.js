@@ -47,12 +47,15 @@ async function lk(method, body, room) {
 }
 const mkey = () => new Date().toISOString().slice(0, 7);
 const usedOf = (u, now) => { const q = (u && u.rq) || {}; let used = q.m === mkey() ? (q.used || 0) : 0; return used; };
-/* تسوية غرفة سابقة لم تُغلق: تُحسب مدتها الفعلية بحد أقصى مدتها المحجوزة */
+/* تسوية غرفة سابقة: يُحسب فقط الوقت منذ دخول أول مشارك، وغرفة لم يدخلها أحد لا تُحسب */
 async function settle(uid, u) {
   const q = (u && u.rq) || {}; if (!q.open) return usedOf(u);
-  const used = usedOf(u) + Math.max(1, Math.min(q.open.mins, Math.ceil((Math.min(Date.now(), q.open.ends) - q.open.start) / 60000)));
-  await fsSet('quota/' + uid, { rq: { m: mkey(), used } }); return used;
+  let add = 0; const r = await fsGet('rooms/' + q.open.code);
+  if (r && r.t0) { if (!r.closed && r.ends > Date.now()) return { busy: q.open.code, used: usedOf(u) }; add = Math.max(1, Math.min(r.mins, Math.ceil((Math.min(Date.now(), r.ends) - r.t0) / 60000))); }
+  else if (r && !r.closed && r.wait > Date.now()) return { busy: q.open.code, used: usedOf(u) };
+  const used = usedOf(u) + add; await fsSet('quota/' + uid, { rq: { m: mkey(), used } }); return used;
 }
+const WAIT = 10 * 60000;
 const SECS = ['mushaf', 'listen', 'tsm', 'taj', 'taf', 'room', 'acc'], STS = ['ok', 'issue', 'maint', 'off'];
 const isAdmin = me => (E.ADMINS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean).includes(me.email);
 async function gate(k) { const c = await fsGet('config/status'); const x = c && c[k]; if (x && (x.st === 'maint' || x.st === 'off')) { const e = bad('MAINT', 503); e.extra = { msg: x.msg || '' }; throw e; } }
@@ -73,25 +76,33 @@ const OPS = {
     const j = await r.json().catch(() => ({})); if (!r.ok) throw bad(/TOO_MANY/.test((j.error || {}).message || '') ? 'TOO_MANY_ATTEMPTS_TRY_LATER' : 'INVALID_LOGIN_CREDENTIALS');
     return { localId: j.localId, email: j.email, displayName: j.displayName || '', idToken: j.idToken, refreshToken: j.refreshToken, expiresIn: j.expiresIn, emailVerified: !!lu.emailVerified };
   },
-  async quota(a) { const me = await who(a.idToken), u = await fsGet('quota/' + me.uid); const q = (u && u.rq) || {}; return { quota: QUOTA, used: usedOf(u), open: q.open && q.open.ends > Date.now() ? q.open.code : null }; },
+  async quota(a) { const me = await who(a.idToken), u = await fsGet('quota/' + me.uid); let x = await settle(me.uid, u); const busy = x && x.busy; if (busy) x = x.used; return { quota: QUOTA, used: x, open: busy || null }; },
   async room_create(a) {
     await gate('room'); const me = await who(a.idToken), mins = +a.mins; if (!DUR.includes(mins)) throw bad('BAD_MINS');
-    const u = await fsGet('quota/' + me.uid), used = await settle(me.uid, u);
+    const u = await fsGet('quota/' + me.uid); let used = await settle(me.uid, u);
+    if (used && used.busy) { try { await OPS.room_end({ idToken: a.idToken, code: used.busy, _me: me }); } catch (e) { } used = await settle(me.uid, await fsGet('quota/' + me.uid)); if (used && used.busy) used = used.used; }
     if (used + mins > QUOTA) { const e = bad('QUOTA', 402); e.extra = { left: Math.max(0, QUOTA - used) }; throw e; }
-    let code = ''; for (let i = 0; i < 6; i++) { code = String(crypto.randomInt(100000, 1000000)); const ex = await fsGet('rooms/' + code); if (!ex || ex.ends < Date.now()) break; code = ''; }
+    let code = ''; for (let i = 0; i < 6; i++) { code = String(crypto.randomInt(100000, 1000000)); const ex = await fsGet('rooms/' + code); if (!ex || ex.closed || (ex.t0 ? ex.ends < Date.now() : ex.wait < Date.now())) break; code = ''; }
     if (!code) throw bad('BUSY', 503);
-    const now = Date.now(), ends = now + mins * 60000;
-    await lk('CreateRoom', { name: code, emptyTimeout: 180, departureTimeout: 180, maxParticipants: MAXP }, code);
-    await fsSet('rooms/' + code, { owner: me.uid, ownerName: me.name, mins, start: now, ends, page: Math.max(1, Math.min(604, +a.page || 1)), mic: '', closed: false });
-    await fsSet('quota/' + me.uid, { rq: { m: mkey(), used, open: { code, start: now, ends, mins } } });
-    return { code, ends, mins, owner: true, url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true }, me.uid, me.name, mins * 60 + 120), left: QUOTA - used - mins };
+    const now = Date.now();
+    await fsSet('rooms/' + code, { owner: me.uid, ownerName: me.name, mins, created: now, wait: now + WAIT, t0: 0, ends: 0, page: Math.max(1, Math.min(604, +a.page || 1)), mic: '', closed: false });
+    await fsSet('quota/' + me.uid, { rq: { m: mkey(), used, open: { code } } });
+    return { code, mins, owner: true, wait: now + WAIT, left: QUOTA - used };
   },
+  /* صاحب الغرفة ينتظر بلا اتصال صوتي وبلا احتساب وقت حتى يدخل أول مشارك */
+  async room_state(a) { const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('NO_ROOM', 404); return { t0: r.t0 || 0, ends: r.ends || 0, closed: !!r.closed || (!r.t0 && r.wait < Date.now()) }; },
   async room_join(a) {
-    await gate('room'); const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''), r = code.length === 6 ? await fsGet('rooms/' + code) : null;
-    if (!r || r.closed || r.ends < Date.now() + 5000) throw bad('NO_ROOM', 404);
-    const owner = r.owner === me.uid;
-    if (!owner) { const ps = (await lk('ListParticipants', { room: code }, code)).participants || []; if (!ps.some(p => p.identity === me.uid) && ps.length >= MAXP) throw bad('FULL', 409); }
-    return { code, ends: r.ends, mins: r.mins, owner, ownerId: r.owner, ownerName: r.ownerName, page: r.page, mic: r.mic || '', url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: owner || r.mic === me.uid, canSubscribe: true, canPublishData: true }, me.uid, me.name, Math.ceil((r.ends - Date.now()) / 1000) + 120) };
+    await gate('room'); const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''); let r = code.length === 6 ? await fsGet('rooms/' + code) : null;
+    if (!r || r.closed) throw bad('NO_ROOM', 404);
+    const owner = r.owner === me.uid, now = Date.now();
+    if (!r.t0) {
+      if (r.wait < now) throw bad('NO_ROOM', 404); if (owner) throw bad('WAITING', 409);
+      await lk('CreateRoom', { name: code, emptyTimeout: 180, departureTimeout: 180, maxParticipants: MAXP }, code);
+      r.t0 = now; r.ends = now + r.mins * 60000; await fsSet('rooms/' + code, { t0: r.t0, ends: r.ends });
+    }
+    if (r.ends < now + 5000) throw bad('NO_ROOM', 404);
+    if (!owner) { const ps = (await lk('ListParticipants', { room: code }, code)).participants || []; if (!ps.some(p => p.identity === me.uid) && ps.filter(p => p.identity !== r.owner).length >= MAXP - 1) throw bad('FULL', 409); }
+    return { code, ends: r.ends, mins: r.mins, owner, ownerId: r.owner, ownerName: r.ownerName, page: r.page, mic: r.mic || '', url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: owner || r.mic === me.uid, canSubscribe: true, canPublishData: true }, me.uid, me.name, Math.ceil((r.ends - now) / 1000) + 120) };
   },
   /* صاحب الغرفة يفتح ميكروفون قارئ واحد ويغلق غيره. target فارغ = إغلاق الجميع */
   async room_mic(a) {
@@ -102,11 +113,10 @@ const OPS = {
   },
   async room_page(a) { const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403); await fsSet('rooms/' + code, { page: Math.max(1, Math.min(604, +a.page || 1)) }); return {}; },
   async room_end(a) {
-    const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
-    try { await lk('DeleteRoom', { room: code }, code); } catch (e) { }
-    await fsSet('rooms/' + code, { closed: true, ends: Math.min(r.ends, Date.now()) });
-    const u = await fsGet('quota/' + me.uid); if (u && u.rq && u.rq.open && u.rq.open.code === code) u.rq.open.ends = Math.min(u.rq.open.ends, Date.now());
-    const used = await settle(me.uid, u); return { used, left: Math.max(0, QUOTA - used) };
+    const me = a._me || await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
+    if (r.t0) { try { await lk('DeleteRoom', { room: code }, code); } catch (e) { } }
+    await fsSet('rooms/' + code, { closed: true, ends: r.t0 ? Math.min(r.ends, Date.now()) : 0 });
+    const used = await settle(me.uid, await fsGet('quota/' + me.uid)); const n = typeof used === 'number' ? used : used.used; return { used: n, left: Math.max(0, QUOTA - n) };
   }
 };
 exports.main = async args => {
