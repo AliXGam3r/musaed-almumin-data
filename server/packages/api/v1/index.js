@@ -123,6 +123,16 @@ const OPS = {
     try { await settle(r.owner, await fsGet('quota/' + r.owner)); } catch (e) { }
     return { closed: true };
   },
+  /* صاحب الغرفة يمدّد الجلسة من رصيده الشهري */
+  async room_extend(a) {
+    const me = await who(a.idToken), code = String(a.code || ''), add = +a.add, r = await fsGet('rooms/' + code);
+    if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403); if (![5, 10, 15].includes(add)) throw bad('BAD');
+    if (!r.t0 || r.closed || r.ends < Date.now()) throw bad('NO_ROOM', 404);
+    const used = usedOf(await fsGet('quota/' + me.uid));
+    if (used + r.mins + add > QUOTA) { const e = bad('QUOTA', 402); e.extra = { left: Math.max(0, QUOTA - used - r.mins) }; throw e; }
+    const mins = r.mins + add, ends = r.ends + add * 60000; await fsSet('rooms/' + code, { mins, ends });
+    return { mins, ends, left: QUOTA - used - mins };
+  },
   async room_end(a) {
     const me = a._me || await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
     if (r.t0) { try { await lk('DeleteRoom', { room: code }, code); } catch (e) { } }
