@@ -59,6 +59,8 @@ const WAIT = 10 * 60000;
 const SECS = ['mushaf', 'listen', 'tsm', 'taj', 'taf', 'room', 'acc'], STS = ['ok', 'issue', 'maint', 'off'];
 const isAdmin = me => (E.ADMINS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean).includes(me.email);
 async function gate(k) { const c = await fsGet('config/status'); const x = c && c[k]; if (x && (x.st === 'maint' || x.st === 'off')) { const e = bad('MAINT', 503); e.extra = { msg: x.msg || '' }; throw e; } }
+const pgN = x => Math.max(1, Math.min(604, Math.floor(+x) || 1));
+function cleanSetup(x) { if (!x || typeof x !== 'object') return null; const a = pgN(x.a), b = Math.max(a, Math.min(a + 29, pgN(x.b))), rec = String(x.rec || '').slice(0, 60), riw = String(x.riw || '').slice(0, 24); if (!/^[\w:.\-]*$/.test(rec) || !/^[\w\-]*$/.test(riw)) return null; return { a, b, rec, riw }; }
 const OPS = {
   /* حالة الأقسام: يقرؤها الجميع، ويغيّرها المشرف فقط */
   async status(a) { const c = (await fsGet('config/status')) || {}, s = {}; for (const k of SECS) if (c[k] && c[k].st && c[k].st !== 'ok') s[k] = { st: c[k].st, msg: String(c[k].msg || '').slice(0, 200) }; let admin = false; if (a.idToken) { try { admin = isAdmin(await who(a.idToken)); } catch (e) { } } return { s, admin, t: Date.now() }; },
@@ -85,12 +87,18 @@ const OPS = {
     let code = ''; for (let i = 0; i < 6; i++) { code = String(crypto.randomInt(100000, 1000000)); const ex = await fsGet('rooms/' + code); if (!ex || ex.closed || (ex.t0 ? ex.ends < Date.now() : ex.wait < Date.now())) break; code = ''; }
     if (!code) throw bad('BUSY', 503);
     const now = Date.now();
-    await fsSet('rooms/' + code, { owner: me.uid, ownerName: me.name, mins, created: now, wait: now + WAIT, t0: 0, ends: 0, page: Math.max(1, Math.min(604, +a.page || 1)), mic: '', closed: false });
+    await fsSet('rooms/' + code, { owner: me.uid, ownerName: me.name, mins, created: now, wait: now + WAIT, t0: 0, ends: 0, page: Math.max(1, Math.min(604, +a.page || 1)), mic: '', closed: false, setup: cleanSetup(a.setup) || { a: 0, b: 0, rec: '', riw: '' } });
     await fsSet('quota/' + me.uid, { rq: { m: mkey(), used, open: { code } } });
-    return { code, mins, owner: true, wait: now + WAIT, left: QUOTA - used };
+    return { code, mins, owner: true, wait: now + WAIT, left: QUOTA - used, setup: cleanSetup(a.setup) };
   },
   /* صاحب الغرفة ينتظر بلا اتصال صوتي وبلا احتساب وقت حتى يدخل أول مشارك */
   async room_state(a) { const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('NO_ROOM', 404); return { t0: r.t0 || 0, ends: r.ends || 0, closed: !!r.closed || (!r.t0 && r.wait < Date.now()) }; },
+  /* نظرة على الغرفة قبل دخولها: لا تبدأ الوقت ولا تفتح اتصالاً، ليجهّز المشارك التلاوة أولاً */
+  async room_peek(a) {
+    await gate('room'); const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''), r = code.length === 6 ? await fsGet('rooms/' + code) : null, now = Date.now();
+    if (!r || r.closed || (r.t0 ? r.ends < now + 5000 : r.wait < now)) throw bad('NO_ROOM', 404);
+    return { code, started: !!r.t0, owner: r.owner === me.uid, ownerName: r.ownerName, mins: r.mins, setup: r.setup && r.setup.a ? r.setup : null };
+  },
   async room_join(a) {
     await gate('room'); const me = await who(a.idToken), code = String(a.code || '').replace(/\D/g, ''); let r = code.length === 6 ? await fsGet('rooms/' + code) : null;
     if (!r || r.closed) throw bad('NO_ROOM', 404);
@@ -102,7 +110,7 @@ const OPS = {
     }
     if (r.ends < now + 5000) throw bad('NO_ROOM', 404);
     if (!owner) { const ps = (await lk('ListParticipants', { room: code }, code)).participants || []; if (!ps.some(p => p.identity === me.uid) && ps.filter(p => p.identity !== r.owner).length >= MAXP - 1) throw bad('FULL', 409); }
-    return { code, ends: r.ends, mins: r.mins, owner, ownerId: r.owner, ownerName: r.ownerName, page: r.page, mic: r.mic || '', url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: owner || r.mic === me.uid, canSubscribe: true, canPublishData: true }, me.uid, me.name, Math.ceil((r.ends - now) / 1000) + 120) };
+    return { code, ends: r.ends, mins: r.mins, owner, ownerId: r.owner, ownerName: r.ownerName, page: r.page, mic: r.mic || '', setup: r.setup && r.setup.a ? r.setup : null, url: 'wss://' + E.LIVEKIT_HOST, token: lkJwt({ room: code, roomJoin: true, canPublish: owner || r.mic === me.uid, canSubscribe: true, canPublishData: true }, me.uid, me.name, Math.ceil((r.ends - now) / 1000) + 120) };
   },
   /* صاحب الغرفة يفتح ميكروفون قارئ واحد ويغلق غيره. target فارغ = إغلاق الجميع */
   async room_mic(a) {
