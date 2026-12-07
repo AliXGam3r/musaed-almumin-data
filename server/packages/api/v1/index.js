@@ -112,6 +112,17 @@ const OPS = {
     await fsSet('rooms/' + code, { mic: target }); return { mic: target };
   },
   async room_page(a) { const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403); await fsSet('rooms/' + code, { page: Math.max(1, Math.min(604, +a.page || 1)) }); return {}; },
+  /* أي مشارك يُنهي الغرفة إذا غاب صاحبها عنها (يتحقق الخادم من غيابه فعلاً) */
+  async room_abandon(a) {
+    const me = await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || !r.t0) throw bad('NO_ROOM', 404); if (r.closed) return { closed: true };
+    const ps = (await lk('ListParticipants', { room: code }, code)).participants || [];
+    if (ps.some(p => p.identity === r.owner)) throw bad('OWNER_PRESENT', 409);
+    if (r.owner !== me.uid && !ps.some(p => p.identity === me.uid)) throw bad('FORBIDDEN', 403);
+    try { await lk('DeleteRoom', { room: code }, code); } catch (e) { }
+    await fsSet('rooms/' + code, { closed: true, ends: Math.min(r.ends, Date.now()) });
+    try { await settle(r.owner, await fsGet('quota/' + r.owner)); } catch (e) { }
+    return { closed: true };
+  },
   async room_end(a) {
     const me = a._me || await who(a.idToken), code = String(a.code || ''), r = await fsGet('rooms/' + code); if (!r || r.owner !== me.uid) throw bad('FORBIDDEN', 403);
     if (r.t0) { try { await lk('DeleteRoom', { room: code }, code); } catch (e) { } }
