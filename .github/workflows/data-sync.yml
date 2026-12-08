@@ -3,7 +3,7 @@ name: sync-data
 on:
   push:
     branches: [main]
-    paths: ['manifest.json', 'recitations.*.json', 'riw/**', 'fonts/**', 'qcf/**', 'tim/**', '.github/workflows/data-sync.yml']
+    paths: ['manifest.json', 'recitations.*.json', 'riw/**', 'fonts/**', 'qcf/**', 'tim/**', 'had/**', '.github/workflows/data-sync.yml']
   workflow_dispatch: {}
 concurrency:
   group: sync-data
@@ -26,10 +26,11 @@ jobs:
           {"CORSRules":[{"AllowedOrigins":["*"],"AllowedMethods":["GET","HEAD"],"AllowedHeaders":["*"],"MaxAgeSeconds":86400}]}
           JSON
           aws s3api put-bucket-cors --bucket "$B" --cors-configuration file://cors.json --endpoint-url "$EP" || echo "::warning::could not set CORS with this key"
-          for d in riw fonts qcf tim; do
+          for d in riw fonts qcf tim had; do
             aws s3 sync "$d/" "s3://$B/d/$d/" --acl public-read --cache-control "public, max-age=31536000, immutable" --only-show-errors --endpoint-url "$EP"
           done
           for f in recitations.*.json; do
             aws s3 cp "$f" "s3://$B/d/$f" --acl public-read --content-type application/json --cache-control "public, max-age=31536000, immutable" --only-show-errors --endpoint-url "$EP"
           done
+          aws s3 cp had/index.v1.json "s3://$B/d/had/index.v1.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
           aws s3 cp manifest.json "s3://$B/d/manifest.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
