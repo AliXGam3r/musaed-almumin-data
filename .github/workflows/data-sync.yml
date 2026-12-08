@@ -33,4 +33,7 @@ jobs:
             aws s3 cp "$f" "s3://$B/d/$f" --acl public-read --content-type application/json --cache-control "public, max-age=31536000, immutable" --only-show-errors --endpoint-url "$EP"
           done
           aws s3 cp had/index.v1.json "s3://$B/d/had/index.v1.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          for f in idx.json.gz sh.json.gz meta.json.gz hc.json.gz rn.json.gz; do
+            aws s3 cp "had/v2/$f" "s3://$B/d/had/v2/$f" --acl public-read --content-type application/gzip --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          done
           aws s3 cp manifest.json "s3://$B/d/manifest.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
