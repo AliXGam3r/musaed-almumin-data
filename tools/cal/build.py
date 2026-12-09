@@ -77,7 +77,7 @@ ARAB = {'SA', 'AE', 'KW', 'QA', 'BH', 'OM', 'YE', 'IQ', 'SY', 'LB', 'JO', 'PS', 
 ISL = re.compile(r'مسلم|إسلام|الخلاف|الخليفة|الأموي|العباسي|العثماني|المماليك|الأيوبي|صلاح الدين|الأندلس|فتح |معركة|غزوة|مسجد|الحج|مكة|المدينة المنورة|الصحاب|الفاطمي|السلاجقة|المرابط|الموحد')
 BIG = re.compile(r'الحرب العالمية|الأمم المتحدة|استقلال|اختراع|اكتشاف|زلزال|تأسيس|توقيع|معاهدة|انقلاب|ثورة|اغتيال|جامعة الدول العربية|منظمة')
 BAD = re.compile(r'فيلم|مسلسل|أغني|ألبوم|مغني|المغني|ممثل|الممثل|عرض أول|يوروفيجن|الأوسكار|ملكة جمال|بابا |البابا|الفاتيكان|كنيس|قديس|كاتدرائ|تنصير|تعميد|الكريسماس|عيد الميلاد|الفصح|هالوين|خمر|نبيذ|البيرة|قمار|كازينو|مثلي|إباحي|بلاي بوي|عارضة|رقص|باليه|أوبرا|راقص|موسيق|مهرجان|سينما|تمثال|تطويب|الصليب|إنجيل|توراة|راهب|أسقف|بطريرك|شيعة|الشيعي')
-HBAD = re.compile(r'قديس|مسيحي|كاثوليك|أرثوذكس|الكنيسة|كنيس|عيد الميلاد|الغطاس|الفصح|الصليب|يهود|حانوكا|هندوس|ديوالي|بوذ|هالوين|روماني|فالنتاين|العشاق|نوروز|النيروز|وثني|السنة الجديدة|رأس السنة|عيد جميع|تقويم|البهائي|الأحمدي|المولد|عاشوراء|الغدير|الإسراء|شعبان')
+HBAD = re.compile(r'قديس|مسيحي|كاثوليك|أرثوذكس|الكنيسة|كنيس|عيد الميلاد|الغطاس|الفصح|الصليب|يهود|حانوكا|هندوس|ديوالي|بوذ|هالوين|روماني|فالنتاين|العشاق|نوروز|النيروز|وثني|السنة الجديدة|رأس السنة|عيد جميع|تقويم|البهائي|الأحمدي|المولد|عاشوراء|الغدير|الإسراء|شعبان|الثامن من آذار|البعث|الحركة التصحيحية|تشرين التحرير')
 
 
 def cc_of(t):
@@ -88,8 +88,66 @@ def cc_of(t):
 
 
 def clean(t):
-    t = re.sub(r'\s+', ' ', t or '').strip()
-    return t.rstrip('.،') if len(t) < 400 else ''
+    t = re.sub(r'\.mw-parser-output[^{}]*\{[^{}]*\}', '', t or '')
+    t = re.sub(r'\([^()]*في الصورة[^()]*\)', '', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t.rstrip('.،') if len(t) <= 260 else ''
+
+
+def dedup(ev):
+    # ev: [[year, text, cc]] — يحذف المكرر (نفس السنة وبداية النص نفسها) ويبقي الأقصر
+    out = []
+    for e in sorted(ev, key=lambda x: (x[0], len(x[1]))):
+        if any(o[0] == e[0] and o[1][:30] == e[1][:30] for o in out):
+            continue
+        out.append(e)
+    return out
+
+
+_FX = None
+
+
+def fx_titles(m, d):
+    global _FX
+    if _FX is None:
+        _FX = {}
+        for a in json.load(open(os.path.join(HERE, 'fixed.json'), encoding='utf-8'))['greg']:
+            _FX.setdefault((a[0], a[1]), []).append(re.sub(r'^ال', '', a[2].split(' (')[0]))
+    return _FX.get((m, d), [])
+
+
+def hol_ok(t, c, m=0, d=0):
+    if HBAD.search(t) or '{' in t or any(x in t for x in fx_titles(m, d)):
+        return False
+    return c in ARAB or c in ('TR', 'PK', 'ID', 'MY') or re.search(r'العالمي|الدولي|العربي', t)
+
+
+def post():
+    # تنظيف الملفات الموجودة بالقواعد الحالية دون جلب جديد
+    n = 0
+    for sub in ('otd', 'hij'):
+        for m in range(1, 13):
+            p = os.path.join(OUT, sub, '%02d.json.gz' % m)
+            if not os.path.exists(p):
+                continue
+            mon = json.load(gzip.open(p))
+            for d in list(mon):
+                r = mon[d]
+                ev = [[e[0], clean(e[1]), e[2]] for e in r.get('e', [])]
+                ev = dedup([e for e in ev if e[1] and '{' not in e[1] and not BAD.search(e[1])])[:8 if sub == 'otd' else 10]
+                hol = [h for h in r.get('h', []) if hol_ok(h[0], h[1], m if sub == 'otd' else 0, int(d))]
+                r = {}
+                if ev:
+                    r['e'] = ev
+                if hol:
+                    r['h'] = hol
+                if r:
+                    mon[d] = r
+                else:
+                    del mon[d]
+                n += len(ev)
+            wgz(p, mon)
+    print('post ok', n)
 
 
 def holiday(t):
@@ -130,7 +188,7 @@ def fetch():
             ev, seen = [], set()
             for x in j.get('selected', []) + j.get('events', []):
                 t, y = clean(x.get('text')), x.get('year')
-                if not t or y is None or t in seen:
+                if not t or y is None or t in seen or '{' in t:
                     continue
                 seen.add(t)
                 if BAD.search(t):
@@ -147,14 +205,14 @@ def fetch():
                     break
                 if e not in keep and e[0] >= 1:
                     keep.append(e)
-            keep.sort(key=lambda e: e[1])
+            keep = [(0, e[0], e[1], e[2]) for e in dedup([[y, t, c] for _s, y, t, c in keep])]
             hol = []
             for x in j.get('holidays', []):
                 t = holiday(x.get('text'))
                 if not t:
                     continue
                 c = cc_of(t)
-                if c and c in fixed_cc.get((m, d), ()):
+                if (c and c in fixed_cc.get((m, d), ())) or not hol_ok(t, c, m, d):
                     continue
                 hol.append([t, c])
             rec = {}
@@ -242,9 +300,8 @@ def hij_events(txt, rep):
                 rep['dropped'].append('هـ ' + t[:90])
             continue
         out.append([y, t, cc_of(t)])
-    out.sort(key=lambda e: e[0])
-    return out[:10]
+    return dedup(out)[:10]
 
 
 if __name__ == '__main__':
-    {'local': local, 'fetch': fetch}[sys.argv[1] if len(sys.argv) > 1 else 'local']()
+    {'local': local, 'fetch': fetch, 'post': post}[sys.argv[1] if len(sys.argv) > 1 else 'local']()

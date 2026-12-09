@@ -22,6 +22,7 @@ jobs:
         run: python3 tools/cal/build.py local
       - name: Fetch on-this-day
         id: fetch
+        if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[nofetch]')
         continue-on-error: true
         run: python3 tools/cal/build.py fetch
       - name: Commit
@@ -42,5 +43,5 @@ jobs:
           B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
           aws s3 sync cal/ "s3://$B/d/cal/" --exclude "*report.json" --acl public-read --content-type application/gzip --cache-control "public, max-age=3600" --only-show-errors --endpoint-url "$EP"
       - name: Result
-        if: steps.fetch.outcome != 'success'
+        if: steps.fetch.outcome == 'failure'
         run: echo "::warning::fetch from Wikipedia failed; fixed data uploaded only" && exit 1
