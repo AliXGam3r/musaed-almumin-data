@@ -24,7 +24,21 @@ def wgz(path, obj):
 # ---------- local ----------
 def local():
     fx = json.load(open(os.path.join(HERE, 'fixed.json'), encoding='utf-8'))
+    HT = [('عيد الفطر', 'fitr'), ('عيد الأضحى', 'adha'), ('عرفة', 'arafa'), ('عاشوراء', 'ashura'), ('تاسوعاء', 'tasua'), ('العشر الأواخر', 'last10'),
+          ('رمضان', 'ramadan'), ('التروية', 'dh10'), ('عشر ذي الحجة', 'dh10'), ('التشريق', 'tashriq'), ('السنة الهجرية', 'hijra')]
+    GT = [('الأم', 'parents'), ('الأب', 'parents'), ('المعلم', 'ilm'), ('اللغة العربية', 'quran'), ('العمال', 'work'), ('الصحة', 'health'),
+          ('البيئة', 'plant'), ('للطفل', 'child'), ('للمرأة', 'khuluq'), ('الحب', 'love')]
+    for a in fx['hij']:
+        while len(a) < 5:
+            a.append(0)
+        a.append('sabr' if a[3] == 'his' else next((k for t, k in HT if t in a[2]), ''))
+    for a in fx['greg']:
+        th = next((k for t, k in GT if t in a[2]), '')
+        if not th and a[5] == 'nat':
+            th = 'shukr' if re.search('تحرير|استقلال|الجلاء|نصر|ثورة|الوحدة', a[2]) else 'amn'
+        a.append(th)
     wgz(os.path.join(OUT, 'fixed.json.gz'), fx)
+    TH = json.load(open(os.path.join(HERE, 'themes.json'), encoding='utf-8'))['th']
     # حديث اليوم: من الأحاديث المشروحة (HadeethEnc) الموجودة عندنا، النص كما هو بلا تعديل
     hd = os.path.join(ROOT, 'had', 'v2', 'c', 'he')
     rows = []
@@ -39,10 +53,20 @@ def local():
             if not (60 <= len(t) <= 240) or len(x['e']) > 520:
                 continue
             rows.append((i * 50 + k, t, g, (x.get('a') or '').strip(), x['e'].strip()))
+    allr = {}
+    for i in range(n):
+        for k, r in enumerate(json.load(gzip.open(os.path.join(hd, '%d.json.gz' % i)))):
+            allr[i * 50 + k] = r
+    th = {}
+    for key, (idx, link) in TH.items():
+        r = allr[idx]
+        x = r[9] or {}
+        assert x.get('g') and x.get('e'), key
+        th[key] = [idx, r[2].strip(), x['g'].strip(), re.sub(r'\s+', ' ', x.get('a') or '').strip(), x['e'].strip(), link]
     # اختيار ثابت لا يتغير بين مرات البناء: توزيع متساوٍ على القائمة
     step = len(rows) / 366.0
     pick = [rows[int(j * step)] for j in range(366)] if len(rows) >= 366 else rows
-    wgz(os.path.join(OUT, 'hod.json.gz'), {'src': 'موسوعة الأحاديث النبوية (HadeethEnc.com)', 'l': [list(p) for p in pick]})
+    wgz(os.path.join(OUT, 'hod.json.gz'), {'src': 'موسوعة الأحاديث النبوية (HadeethEnc.com)', 'l': [list(p) for p in pick], 'th': th})
     print('fixed ok; hod pool', len(rows), 'picked', len(pick))
 
 
@@ -77,6 +101,7 @@ ARAB = {'SA', 'AE', 'KW', 'QA', 'BH', 'OM', 'YE', 'IQ', 'SY', 'LB', 'JO', 'PS', 
 ISL = re.compile(r'مسلم|إسلام|الخلاف|الخليفة|الأموي|العباسي|العثماني|المماليك|الأيوبي|صلاح الدين|الأندلس|فتح |معركة|غزوة|مسجد|الحج|مكة|المدينة المنورة|الصحاب|الفاطمي|السلاجقة|المرابط|الموحد')
 BIG = re.compile(r'الحرب العالمية|الأمم المتحدة|استقلال|اختراع|اكتشاف|زلزال|تأسيس|توقيع|معاهدة|انقلاب|ثورة|اغتيال|جامعة الدول العربية|منظمة')
 BAD = re.compile(r'فيلم|مسلسل|أغني|ألبوم|مغني|المغني|ممثل|الممثل|عرض أول|يوروفيجن|الأوسكار|ملكة جمال|بابا |البابا|الفاتيكان|كنيس|قديس|كاتدرائ|تنصير|تعميد|الكريسماس|عيد الميلاد|الفصح|هالوين|خمر|نبيذ|البيرة|قمار|كازينو|مثلي|إباحي|بلاي بوي|عارضة|رقص|باليه|أوبرا|راقص|موسيق|مهرجان|سينما|تمثال|تطويب|الصليب|إنجيل|توراة|راهب|أسقف|بطريرك|شيعة|الشيعي|سبايا|الإمام الحسين|الإمام الحسن|الإمام علي|الأئمة|عليه السلام|عليها السلام|المهدي المنتظر|الإمام (?:محمد )?(?:الباقر|الصادق|الكاظم|الرضا|الجواد|الهادي|العسكري|زين العابدين)|مرجع ديني|المرجع|آية الله|صوفي|ملحد|إلحاد')
+MINOR = re.compile(r'استجواب|يعين |يعيّن |تعيين |يستقيل|استقالة|يعقد مؤتمر|مجلس الأمة|مجلس النواب|مجلس الشعب|يصدر قرار|يصدر مرسوم|المخرج|لاعب|مباراة|بطولة|كأس |دوري |منتخب|يزور |زيارة رسمية|يلتقي|يستقبل |صدور العدد|افتتاح مطار|تدشين')
 HBAD = re.compile(r'قديس|مسيحي|كاثوليك|أرثوذكس|الكنيسة|كنيس|عيد الميلاد|الغطاس|الفصح|الصليب|يهود|حانوكا|هندوس|ديوالي|بوذ|هالوين|روماني|فالنتاين|العشاق|نوروز|النيروز|وثني|السنة الجديدة|رأس السنة|عيد جميع|تقويم|البهائي|الأحمدي|المولد|عاشوراء|الغدير|الإسراء|شعبان|الثامن من آذار|البعث|الحركة التصحيحية|تشرين التحرير')
 
 
@@ -135,7 +160,7 @@ def post():
             for d in list(mon):
                 r = mon[d]
                 ev = [[e[0], clean(e[1]), e[2]] for e in r.get('e', [])]
-                ev = dedup([e for e in ev if e[1] and '{' not in e[1] and not BAD.search(e[1])])[:8 if sub == 'otd' else 10]
+                ev = dedup([e for e in ev if e[1] and '{' not in e[1] and not BAD.search(e[1]) and not MINOR.search(e[1])])[:8 if sub == 'otd' else 10]
                 hol = [h for h in r.get('h', []) if hol_ok(h[0], h[1], m if sub == 'otd' else 0, int(d))]
                 r = {}
                 if ev:
@@ -192,7 +217,7 @@ def fetch():
                 if not t or y is None or t in seen or '{' in t:
                     continue
                 seen.add(t)
-                if BAD.search(t):
+                if BAD.search(t) or MINOR.search(t):
                     if len(rep['dropped']) < 400:
                         rep['dropped'].append(t[:90])
                     continue
@@ -296,7 +321,7 @@ def hij_events(txt, rep):
         y, t = int(k.group(1)), k.group(2).strip()
         if len(t) < 8 or y > 1500:
             continue
-        if BAD.search(t):
+        if BAD.search(t) or MINOR.search(t):
             if len(rep['dropped']) < 400:
                 rep['dropped'].append('هـ ' + t[:90])
             continue
