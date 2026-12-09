@@ -39,17 +39,26 @@ rep(18,25,4,'ةٖ','ةِ');rep(12,47,4,'دَأَبٗا','دَأۡبٗا');rep(13
 rep(21,95,0,'وَحَرَٰمٌ','وَحِرۡمٌ');rep(37,47,6,'يُنزَفُونَ','يُنزِفُونَ');rep(39,36,3,'عَبۡدَهُ','عِبَٰدَهُ')
 rep(40,26,14,'يُظۡهِرَ','يَّظۡهَرَ');rep(41,44,8,'ءَا۬عۡجَمِيّٞ','ءَأَعۡجَمِيّٞ');rep(55,24,2,'شَ','شِ')
 for s,a,i in [(19,32,5),(4,19,20),(67,23,8)]:m(s,a,i,H[(s,a)][i],P+' (مطابق لحفص)')
+
+# ---- تدقيق الألوان (audit.py): كلمات تغيّرت على حرف غير ملوّن — قُرئت من صورة PDF
+def hf(s,a,i):m(s,a,i,H[(s,a)][i],P+' (مطابق لحفص)')
+for x in [(2,265,15),(3,20,12),(3,75,29),(7,157,4),(17,1,10),(17,107,16),(28,30,4),(38,25,8),(38,40,5),(56,23,1),(62,2,4),(71,25,1),(78,39,8)]:hf(*x)
+def sh1(s,a,i):
+    h=H[(s,a)][i];m(s,a,i,h[0]+'\u0651'+h[1:],P+' (شدة الإدغام على أول الكلمة)')
+for x in [(4,95,22),(4,163,8),(5,54,12),(6,86,4),(6,125,11),(10,59,11),(10,88,8),(13,15,0),(17,8,3),(20,40,8),(21,72,5),(22,40,30),(25,39,0),(65,4,0),(65,4,11),(66,10,7)]:sh1(*x)
+rep(2,271,3,'نِ','نَ');rep(18,63,10,'هُ','هِ');rep(18,74,12,'دۡ','د');rep(19,30,4,'نِيَ','نِي');rep(19,58,28,'بُ','بِ');rep(24,29,5,'بُ','بِ');rep(42,16,13,'هِ','هُ')
 # ---------- apply
 src,dst=sys.argv[1],sys.argv[2]
+PREV=[''];TWN=set('\u064b\u064c\u064d\u0657\u065e\u0656')
 d=json.load(gzip.open(src));ay=d['ay'];cnt=collections.Counter();log=[];idx=collections.Counter()
-def retag(old,new,ot):
+def retag(old,new,ot,rev=False):
     sm=difflib.SequenceMatcher(None,old,new,autojunk=False);nt=[]
     for t,i1,i2,j1,j2 in sm.get_opcodes():
         if t=='equal':nt+=list(ot[i1:i2])
         else:
             prev=[c for c in ot[i1:i2] if c!='.']
             for ch in new[j1:j2]:
-                nt.append('I' if ch=='ٜ' else '.' if ch in WQ else (prev[0] if prev else ('D' if ch=='ّ' and j1<=2 else 'M')))
+                nt.append('.' if rev else 'I' if ch=='ٜ' else '.' if ch in WQ else (prev[0] if prev else ('D' if ch=='ّ' and j1<=2 else 'M')))
     return ''.join(nt)
 for pg in d['P'][1:]:
     for L in pg['L']:
@@ -66,8 +75,13 @@ for pg in d['P'][1:]:
                     c=clean(h,w)
                     if c!=w and not bad(c):new=c;why='تنظيف آلي (علامة مكررة/وقف)' if bad(w) else 'توحيد علامة الوقف على حفص'
                     elif bad(w):new=h;why='تعذّر — أُرجعت لحفص للمراجعة'
+                if new[0] in 'وي' and t[0]=='D' and '\u0651' not in new[1:3] and PREV[0]:
+                    pc=PREV[0].rstrip(WQ+'\u06de\u06e9')
+                    if pc.endswith(('ن','نۡ')) or any(c in TWN for c in pc[-3:]):
+                        new=new[0]+'\u0651'+new[1:];why=why or 'شدة الإدغام بلا غنة (الحرف أزرق في PDF)'
+                PREV[0]=new
                 if new!=w:
-                    t=retag(w,new,t);cnt[why.split(' (')[0][:28]]+=1;log.append((key[0],key[1],i+1,h,w,new,why))
+                    t=retag(w,new,t,new==h);cnt[why.split(' (')[0][:28]]+=1;log.append((key[0],key[1],i+1,h,w,new,why))
                 assert len(t)==len(new);nw.append(new);nt.append(t)
             sg[1]=' '.join(nw);sg[2]='.'.join(nt) if False else ' '.join(nt).replace(' ','.')
             assert len(sg[1])==len(sg[2])
