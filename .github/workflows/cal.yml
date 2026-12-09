@@ -1,0 +1,46 @@
+# التقويم: يجلب «حدث في مثل هذا اليوم» من ويكيبيديا العربية أول كل شهر، يبني ملفات القسم ويرفعها لمخزننا
+name: calendar
+on:
+  schedule:
+    - cron: '17 3 1 * *'
+  push:
+    branches: [main]
+    paths: ['tools/cal/**', '.github/workflows/cal.yml']
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: calendar
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build fixed + hadith of the day
+        run: python3 tools/cal/build.py local
+      - name: Fetch on-this-day
+        id: fetch
+        continue-on-error: true
+        run: python3 tools/cal/build.py fetch
+      - name: Commit
+        run: |
+          git config user.name "calendar-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add cal
+          git diff --cached --quiet || git commit -m "calendar data $(date -u +%F)"
+          git pull --rebase -q && git push -q
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 sync cal/ "s3://$B/d/cal/" --exclude "*report.json" --acl public-read --content-type application/gzip --cache-control "public, max-age=3600" --only-show-errors --endpoint-url "$EP"
+      - name: Result
+        if: steps.fetch.outcome != 'success'
+        run: echo "::warning::fetch from Wikipedia failed; fixed data uploaded only" && exit 1
