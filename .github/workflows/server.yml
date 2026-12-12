@@ -17,9 +17,16 @@ jobs:
           LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          DO_FN_KEY: ${{ secrets.DO_FN_KEY }}
         run: |
           export FIREBASE_SA_B64="$(printf '%s' "$FIREBASE_SA" | base64 -w0)"
           doctl serverless install
-          doctl serverless connect fn-864cf6bb-61ee-4891-bae4-d0d70cbe673b
+          # مفتاح وصول شخصي (dof_v1_…) بدل الرمز المشترك القديم الذي يتوقف 16 ديسمبر 2026
+          if [ -n "$DO_FN_KEY" ]; then
+            doctl serverless connect fn-864cf6bb-61ee-4891-bae4-d0d70cbe673b --access-key "$DO_FN_KEY"
+          else
+            echo "::warning::DO_FN_KEY غير مضاف؛ يُستخدم الاتصال القديم الذي يتوقف 16 ديسمبر 2026"
+            doctl serverless connect fn-864cf6bb-61ee-4891-bae4-d0d70cbe673b
+          fi
           doctl serverless deploy server
           doctl serverless functions get api/v1 --url
