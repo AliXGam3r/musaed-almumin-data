@@ -12,6 +12,7 @@ jobs:
       - uses: digitalocean/action-doctl@v2
         with:
           token: ${{ secrets.DO_TOKEN }}
+          version: 2.17.0   # مثبّت: عند تعذّر معرفة «latest» يرجع الإجراء إلى نسخة قديمة لا تدعم --access-key
       - name: Deploy functions
         env:
           LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
