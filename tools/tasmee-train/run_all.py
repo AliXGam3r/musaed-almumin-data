@@ -2,7 +2,16 @@
 import os,sys,json,subprocess,time,shutil,glob
 HERE=os.path.dirname(os.path.abspath(__file__));PY=sys.executable
 DATA=os.environ.setdefault('MU_OUT','/tmp/mu_data');OUTD=os.environ.get('MU_RES','/kaggle/working/out');os.makedirs(OUTD,exist_ok=True);os.makedirs(DATA,exist_ok=True)
-plan=sys.argv[1] if len(sys.argv)>1 else HERE+'/plan.json';NP=int(os.environ.get('MU_NPROC','4'));t0=time.time()
+plan=sys.argv[1] if len(sys.argv)>1 else HERE+'/plan.json';NP=int(os.environ.get('MU_NPROC',str(min(4,(os.cpu_count() or 2)+1))));t0=time.time()
+# MU_SCALE: نسبة ما يُؤخذ من سور قرّاء التدريب (غير الحدر) لتقصير الوقت على الأجهزة الضعيفة
+SC=float(os.environ.get('MU_SCALE','1'))
+if SC<1:
+    P=json.load(open(plan))
+    for j in P:
+        if j.get('set','train')=='train' and j['role']!='hadr':j['surahs']=j['surahs'][:max(1,int(len(j['surahs'])*SC+0.5))]
+    plan='/tmp/plan_scaled.json';json.dump(P,open(plan,'w'))
+def status(msg):
+    open(OUTD+'/status.txt','a').write('%6.0f %s\n'%(time.time()-t0,msg))
 def sh(cmd,env=None,log=None):
     e=dict(os.environ);e.update(env or {})
     print('>>',' '.join(cmd),flush=True)
@@ -41,7 +50,9 @@ for jf in glob.glob(DATA+'/*.json'):
     d=json.load(open(jf));k=os.path.basename(jf).split('_')[0];tot.setdefault(k,[0,0.0,0]);tot[k][0]+=len(d['clips']);tot[k][1]+=sum(c['dur'] for c in d['clips'])/3600;tot[k][2]+=len(d['rej'])
 print('البيانات:',{k:(v[0],round(v[1],2)) for k,v in tot.items()},flush=True);json.dump(tot,open(OUTD+'/data_summary.json','w'))
 # (٢) التدريب: إعدادان، ثم (٣) التصدير
-RUNS=json.loads(os.environ.get('MU_RUNS','[["a","3e-5","3e-4","6"],["b","1.5e-5","1.5e-4","5"]]'))
+PRE={'a':['a','3e-5','3e-4','6'],'b':['b','1.5e-5','1.5e-4','5'],'c':['c','5e-5','5e-4','6']}
+RUNS=[PRE[k] for k in os.environ.get('MU_CFG','ab')] if 'MU_RUNS' not in os.environ else json.loads(os.environ['MU_RUNS'])
+status('prep done '+json.dumps({k:(v[0],round(v[1],2)) for k,v in tot.items()}))
 def train_one(tag,le,lh,ep,gpu):
     run=f'/tmp/mu_run_{tag}';env={'MU_RUN':run,'MU_A_LR_ENC':le,'MU_A_LR_HEAD':lh,'MU_A_EPOCHS':ep,'CUDA_VISIBLE_DEVICES':str(gpu)}
     return sh([PY,HERE+'/train.py'],env=env,log=f'{OUTD}/phon3{tag}-train.log')
@@ -59,4 +70,6 @@ for tag,p in procs:
     if os.path.exists(run+'/best.safetensors'):
         shutil.copy(run+'/best.safetensors',f'{OUTD}/phon3{tag}.safetensors');shutil.copy(run+'/train_log.jsonl',f'{OUTD}/phon3{tag}-train_log.jsonl')
         r=sh([PY,HERE+'/export.py',run,'phon3'+tag,OUTD],env={'CUDA_VISIBLE_DEVICES':''});print('export',tag,r.returncode,time.time()-t0,flush=True)
+        status('done '+tag)
+status('ALL DONE')
 print('ALL DONE',time.time()-t0,sorted(os.listdir(OUTD)),flush=True)
