@@ -1,0 +1,108 @@
+# تدريب نموذج التسميع على أجهزة GitHub (بلا كرت شاشة): تجهيز البيانات على عدة أجهزة بالتوازي، ثم تدريب كل إعداد على جهاز،
+# ثم رفع النتائج إلى مخزننا تحت d/train/out/<tag>/
+name: tasmee-train
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: 'اسم التجربة', default: 'v3'}
+      plan: {description: 'full أو tiny', default: 'full'}
+      scale: {description: 'نسبة سور قرّاء التدريب (غير الحدر)', default: '0.6'}
+      minutes: {description: 'حدّ زمن التدريب بالدقائق', default: '285'}
+      epochs: {description: 'عدد الدورات', default: '4'}
+      cfgs: {description: 'الإعدادات (JSON)', default: '["a","b","c"]'}
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            train
+            tools/tasmee-train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers safetensors numpy quran-transcript==0.7.1 edlib faster-whisper
+      - name: prep
+        env:
+          MU_W: ${{ github.workspace }}/train/base-tajweed-v2.safetensors
+        run: |
+          python tools/tasmee-train/mkplan.py tools/tasmee-train/plan.json "${{ inputs.plan }}" "${{ inputs.scale }}" /tmp/plan.json
+          mkdir -p data
+          MU_OUT=$PWD/data python -u tools/tasmee-train/prep.py /tmp/plan.json ${{ matrix.shard }} 12
+          ls data | wc -l; du -sh data
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mel-${{ matrix.shard }}
+          path: data/
+          retention-days: 3
+          compression-level: 1
+          if-no-files-found: ignore
+  train:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg: ${{ fromJSON(inputs.cfgs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            train
+            tools/tasmee-train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers safetensors numpy edlib faster-whisper onnx onnxruntime awscli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mel-*
+          path: data
+          merge-multiple: true
+      - name: train
+        env:
+          MU_W: ${{ github.workspace }}/train/base-tajweed-v2.safetensors
+        run: |
+          case "${{ matrix.cfg }}" in
+            a) LE=3e-5; LH=3e-4;;
+            b) LE=1.5e-5; LH=1.5e-4;;
+            c) LE=5e-5; LH=5e-4;;
+            *) LE=3e-5; LH=3e-4;;
+          esac
+          ls data | wc -l; du -sh data; nproc; free -g | head -2
+          mkdir -p out tools/tasmee-train/base && cp train/base-tajweed-v2-int8.onnx tools/tasmee-train/base/model-int8.onnx && cp train/base-tajweed-v2.safetensors tools/tasmee-train/base/model.safetensors
+          MU_OUT=$PWD/data MU_RUN=/tmp/run MU_A_LR_ENC=$LE MU_A_LR_HEAD=$LH MU_A_EPOCHS=${{ inputs.epochs }} MU_A_FRAMES=24000 MU_A_WORKERS=2 MU_A_MAX_MIN=${{ inputs.minutes }} python -u tools/tasmee-train/train.py 2>&1 | grep -v -E "UserWarning|warnings.warn" | tee out/phon3${{ matrix.cfg }}-train.log
+          cp /tmp/run/best.safetensors out/phon3${{ matrix.cfg }}.safetensors
+          cp /tmp/run/train_log.jsonl out/phon3${{ matrix.cfg }}-train_log.jsonl
+          MU_OUT=$PWD/data python -u tools/tasmee-train/export.py /tmp/run phon3${{ matrix.cfg }} $PWD/out
+          ls -la out
+      - name: upload to our storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 cp out/ "s3://$B/d/train/out/${{ inputs.tag }}/" --recursive --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "uploaded to d/train/out/${{ inputs.tag }}/"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.cfg }}
+          path: out/
+          retention-days: 7

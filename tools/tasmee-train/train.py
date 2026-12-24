@@ -6,7 +6,7 @@ from common import build,PHONEMES,SYM
 from units import uer,cer
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
-A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_crop=0.3,p_splice=0.15,seed=7,max_steps=0,wd=0.01)
+A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_crop=0.3,p_splice=0.15,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0)
 for k,v in os.environ.items():
     if k.startswith('MU_A_'):A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ'
@@ -109,6 +109,7 @@ def evaluate(model,sh,dev):
     return {k:{'uer':round(100*v[0]/max(1,v[1]),3),'cer':round(100*v[2]/max(1,v[3]),3),'units':v[1]} for k,v in R.items()}
 def main():
     torch.manual_seed(A['seed']);rng=random.Random(A['seed']);dev='cuda' if torch.cuda.is_available() else 'cpu'
+    if A['threads']:torch.set_num_threads(A['threads'])
     tr=Shards('train');va={k:Shards(k) for k in ('valhadr','valslow','valstyle')};va={k:v for k,v in va.items() if v.items}
     hrs=sum(c['dur'] for _,c in tr.items)/3600;print(f'train clips {len(tr.items)} = {hrs:.1f} h | val',{k:len(v.items) for k,v in va.items()},'| args',A,flush=True)
     model=build(os.environ.get('MU_W',HERE+'/base/model.safetensors')).to(dev)
@@ -121,7 +122,7 @@ def main():
     ev0={k:evaluate(model,v,dev) for k,v in va.items()};ev0f={k:list(v.values())[0] if len(v)==1 else v for k,v in ev0.items()}
     print('قبل التدريب:',json.dumps(ev0,ensure_ascii=False),flush=True);log.write(json.dumps({'epoch':0,'val':ev0})+'\n');log.flush()
     flat=lambda ev:{k+'/'+r:x for k,v in ev.items() for r,x in v.items()}
-    best=score(flat(ev0));save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'));step=0;t0=time.time()
+    best=score(flat(ev0));save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'));step=0;t0=time.time();stop=False
     for ep in range(1,A['epochs']+1):
         model.train();ls=0;ln=0
         for mel,fr,ids,labs,roles in loader(tr,True,rng):
@@ -135,11 +136,12 @@ def main():
             ls+=float(loss.detach());ln+=1;step+=1
             if step%100==0:print(f'  ep {ep} step {step}/{total} loss {ls/ln:.4f} lr {opt.param_groups[0]["lr"]:.2e} {time.time()-t0:.0f}s',flush=True)
             if A['max_steps'] and step>=A['max_steps']:break
+            if A['max_min'] and time.time()-t0>A['max_min']*60:stop=True;print('  انتهى الوقت المحدد للتدريب',flush=True);break
         ev={k:evaluate(model,v,dev) for k,v in va.items()};sc=score(flat(ev))
         print(f'بعد الدورة {ep}: loss {ls/max(1,ln):.4f} |',json.dumps(ev,ensure_ascii=False),f'| score {sc:.3f} (best {best:.3f}) | {time.time()-t0:.0f}s',flush=True)
         log.write(json.dumps({'epoch':ep,'loss':ls/max(1,ln),'val':ev,'score':sc})+'\n');log.flush()
         save_file(model.state_dict(),RUN+f'/ep{ep}.safetensors')
         if sc<best:best=sc;save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':ep,'val':ev},open(RUN+'/best.json','w'))
-        if A['max_steps'] and step>=A['max_steps']:break
+        if (A['max_steps'] and step>=A['max_steps']) or stop:break
     print('DONE best',best,flush=True)
 if __name__=='__main__':main()
