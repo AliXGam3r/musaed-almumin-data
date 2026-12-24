@@ -1,0 +1,235 @@
+# تجهيز بيانات التدريب من تلاوات خادمنا.
+# لكل سورة: (١) نحسب ما يسمعه النموذج الحالي في كل لحظة، (٢) نحاذي نص السورة مع الصوت لنعرف متى قيلت كل كلمة،
+# (٣) نقسّم التلاوة إلى «أنفاس» بين وقفتين حقيقيتين، (٤) نكتب لكل نفَس نطقه الصحيح بقواعد حفص (وقفاً في آخره)،
+# (٥) نتحقق أن الصوت يطابق المكتوب كلمةً كلمة، ثم نحفظ بصمته الصوتية (mel) مع حدود كلماته.
+import os,sys,json,gzip,subprocess,time,collections,urllib.request,numpy as np,torch,edlib
+HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
+from common import build as build_model,PHONEMES
+from align import build as build_toks,viterbi,word_spans,tok_scores
+from units import uer
+from quran_transcript import quran_phonetizer,MoshafAttributes
+BASE=os.environ.get('MU_BASE','https://musaed-audio.fra1.digitaloceanspaces.com')
+OUT=os.environ.get('MU_OUT',HERE+'/data');os.makedirs(OUT,exist_ok=True)
+DEV='cuda' if torch.cuda.is_available() else 'cpu'
+PHON=json.load(open(HERE+'/phon.json'));UTH=json.load(open(HERE+'/uthmani_words.json'))
+def fetch(u,tries=4):
+    for k in range(tries):
+        try:return urllib.request.urlopen(u,timeout=90).read()
+        except Exception as e:
+            if k==tries-1:raise
+            time.sleep(3*(k+1))
+_REC=None
+def rec(rid):
+    global _REC
+    if _REC is None:_REC={r['id']:r for r in json.loads(fetch(BASE+'/d/recitations.v56.json'))['list']}
+    return _REC[rid]
+_T={}
+def timing(rid,s):
+    if rid not in _T:_T.clear();_T[rid]=json.loads(gzip.decompress(fetch(BASE+'/d/'+rec(rid)['wt'])))['s']
+    return _T[rid][str(s)]['t']
+def audio(rid,s):
+    raw=fetch(rec(rid)['ob']+'%03d.ogg'%s)
+    p=subprocess.run(['ffmpeg','-loglevel','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','-'],input=raw,capture_output=True)
+    return np.frombuffer(p.stdout,'<i2').astype(np.float32)/32768
+from faster_whisper.feature_extractor import FeatureExtractor
+FE=FeatureExtractor(feature_size=80);WIN=np.hanning(401)[:-1].astype('float32')
+def raw_mel(a):
+    # log10 لطاقة الـmel قبل القصّ والتطبيع (نفس حساب التطبيق)؛ [80, إطارات] بمعدل 100 إطار/ث
+    st=FE.stft(a.astype(np.float32),FE.n_fft,FE.hop_length,window=WIN,return_complex=True).astype('complex64')
+    return np.log10(np.clip(FE.mel_filters@(np.abs(st[...,:-1])**2),1e-10,None)).astype(np.float32)
+def norm_mel(r):
+    r=np.maximum(r,r.max()-8.0);return (r+4.0)/4.0
+MODEL=None
+def lp_of(seg):
+    global MODEL
+    if MODEL is None:MODEL=build_model(os.environ.get('MU_W',HERE+'/base/model.safetensors')).eval().to(DEV)
+    L=6400;a=np.concatenate([np.zeros(L,np.float32),seg,np.zeros(L,np.float32)])
+    m=norm_mel(raw_mel(a));m=m[:,:min(3000,m.shape[1]//2*2)]
+    with torch.no_grad():
+        lo=MODEL(torch.from_numpy(m)[None].to(DEV),riwaya=torch.zeros(1,dtype=torch.long,device=DEV))['phonemes'][0].float().log_softmax(-1).cpu().numpy()
+    return lo[20:len(lo)-20]
+def lp_long(x,win=20.0,hop=15.0):
+    SR=16000;n=len(x)/SR;T=int(n*50);out=np.full((T,len(PHONEMES)+1),-30.0,np.float32);out[:,0]=0.0;start=0.0;f_prev=0
+    while True:
+        end=min(n,start+win);lp=lp_of(x[int(start*SR):int(end*SR)]);last=end>=n-1e-6
+        f_end=T if last else int((start+hop+2.5)*50);k0=int(start*50)
+        a=max(f_prev,k0);b=min(f_end,T,k0+len(lp))
+        if b>a:out[a:b]=lp[a-k0:b-k0]
+        if last:break
+        f_prev=f_end;start+=hop
+    return out
+def greedy_str(LP):
+    ids=LP.argmax(-1);o=[];prev=0
+    for i in ids:
+        if i!=prev and i!=0:o.append(PHONEMES[i-1])
+        prev=i
+    return ''.join(o)
+CANDS=[(mf,ar) for mf in (2,4) for ar in (2,4,6)];_MO={}
+def phon_words(text,mf,ar):
+    # النطق الصحيح لمقطع (وقفاً في آخره) موزّعاً على كلماته
+    if (mf,ar) not in _MO:_MO[(mf,ar)]=MoshafAttributes(rewaya='hafs',madd_monfasel_len=mf,madd_mottasel_len=4,madd_mottasel_waqf=4,madd_aared_len=ar)
+    o=quran_phonetizer(text,_MO[(mf,ar)],remove_spaces=True);m=o.mappings;ph=o.phonemes;ws=text.split(' ');b=[0];i=0
+    for w in ws:
+        e=b[-1]
+        for j in range(i,i+len(w)):
+            if m[j] is not None and m[j].end>e:e=m[j].end
+        b.append(e);i+=len(w)+1
+    b[-1]=len(ph)
+    return ph,[ph[b[k]:b[k+1]] for k in range(len(ws))]
+TANW=set('\u064b\u064c\u064d\u08f0\u08f1\u08f2')
+def process(rid,s,role,cfg):
+    x=audio(rid,s);T=timing(rid,s);dur=len(x)/16000;st=collections.Counter()
+    if dur<3:return [],{}
+    nay=len(T);words=[];meta=[];ids=[];aoff=[];uw=[]
+    for v in range(nay):
+        ws=PHON[f'{s}:{v+1}'].split('|');aoff.append(len(words));us=UTH[f'{s}:{v+1}']
+        for wi,w in enumerate(ws):words.append(w);meta.append(wi==len(ws)-1);ids.append((v,wi));uw.append(us[wi])
+    aoff.append(len(words));nw=len(words);vol=[any(ch in TANW for ch in u) for u in uw]
+    LP=lp_long(x);NF=len(LP)
+    fr=x[:len(x)//320*320].reshape(-1,320);en=np.sqrt((fr**2).mean(1)+1e-12);db=20*np.log10(en/np.percentile(en,95))
+    db=np.concatenate([db,np.full(max(0,NF+2-len(db)),-60.0)]);low=db<-10.0;quiet=db<-14.0
+    # (٢) محاذاة السورة مقطعاً مقطعاً
+    F0=np.full(nw,-1,np.int64);F1=np.full(nw,-1,np.int64);a=0
+    while a<nay:
+        b=a
+        while b+1<nay and (T[b+1][0]-T[a][0])/1000<45:b+=1
+        a0=max(0,a-1);b0=min(nay-1,b+1)
+        t0=max(0.0,T[a0][0]/1000-1.0);t1=min(dur,(T[b0+1][0]/1000+1.0) if b0+1<nay else dur)
+        fo=int(t0*50);fe=min(NF,int(t1*50));w0=aoff[a0];w1=aoff[b0+1]
+        toks=build_toks(words[w0:w1],meta[w0:w1],vol=vol[w0:w1])
+        if fe-fo>len(toks)+5 and fe-fo<=9500:
+            path,_=viterbi(LP[fo:fe],toks);f0,f1=word_spans(toks,path,w1-w0)
+            for g in range(aoff[a],aoff[b+1]):
+                if f0[g-w0]>=0:F0[g]=fo+f0[g-w0];F1[g]=fo+f1[g-w0]
+        else:st['seg_skip']+=1
+        a=b+1
+    # (٣) أين وقف القارئ؟ عند كل فجوة بين كلمتين نقارن فرضيتين: «وقف هنا وابتدأ» أم «وصل»، ونأخذ ما يطابق الصوت
+    def lowrun(lo_,hi_,arr):
+        lo_=max(0,lo_);hi_=min(NF,hi_);run=0;best=(0,-1)
+        for f in range(lo_,hi_):
+            if arr[f]:
+                run+=1
+                if run>best[0]:best=(run,f)
+            else:run=0
+        return best
+    def quietest(lo_,hi_):
+        lo_=max(0,lo_);hi_=min(NF,hi_)
+        if hi_<=lo_:return max(0,min(NF-1,(lo_+hi_)//2))
+        sm=np.convolve(db[lo_:hi_],np.ones(3)/3,'same');return lo_+int(sm.argmin())
+    Gc=cfg.get('gap',9);cutb=np.full(nw+1,-1,np.int64);unsure=np.zeros(nw+1,bool);txt=lambda a_,b_:' '.join(uw[a_:b_+1])
+    for i in range(1,nw):
+        if F1[i-1]<0 or F0[i]<0:unsure[i]=True;continue
+        G=F0[i]-F1[i-1]
+        if G<Gc:continue
+        p0=max(0,i-2);p1=min(nw-1,i+1)
+        if F0[p0]<0 or F1[p1]<0:unsure[i]=True;continue
+        try:
+            _,a1=phon_words(txt(p0,i-1),4,2);_,a2=phon_words(txt(i,p1),4,2);_,bb=phon_words(txt(p0,p1),4,2)
+        except Exception as e:
+            unsure[i]=True;st['ab_err']+=1;continue
+        st['cand']+=1
+        if ''.join(a1)+''.join(a2)==''.join(bb):
+            r,f=lowrun(F1[i-1],F0[i]+1,low)
+            if r>=max(8,0.5*G):cutb[i]=quietest(f-r+1,f+1);st['cut_same']+=1
+            continue
+        fa=max(0,F0[p0]-4);fb=min(NF,F1[p1]+12);lp=LP[fa:fb]
+        tA=build_toks(a1+a2,[k==len(a1)-1 for k in range(len(a1)+len(a2))],lead=True,optfin=False);tB=build_toks(bb,[False]*len(bb),lead=True,optfin=False)
+        if len(lp)<max(len(tA),len(tB))+3:unsure[i]=True;continue
+        pA,sA=viterbi(lp,tA);pB,sB=viterbi(lp,tB);d=sA-sB
+        if d>=cfg.get('ab',2.0):
+            la=-1;fi=-1;k1=len(a1)-1
+            for f,sx in enumerate(pA):
+                if sx%2==1:
+                    t=tA[sx//2]
+                    if t['s']>=0 and t['w']==k1:la=f
+                    if t['s']>=0 and t['w']==k1+1 and fi<0:fi=f
+            if la<0 or fi<0 or fi<=la:unsure[i]=True;continue
+            cutb[i]=quietest(fa+la+2,fa+fi-1);st['cut_ab']+=1
+        elif d>-cfg.get('ab',2.0):unsure[i]=True;st['unsure']+=1
+    if F0[0]>=0:r,f=lowrun(F0[0]-60,F0[0],quiet);cutb[0]=quietest(f-r+1,f+1) if r>=6 else max(0,F0[0]-12)
+    if F1[nw-1]>=0:cutb[nw]=min(NF-1,F1[nw-1]+25)
+    groups=[];i=0
+    while i<nw:
+        if cutb[i]<0:i+=1;continue
+        j=i
+        while j+1<nw and cutb[j+1]<0:j+=1
+        if cutb[j+1]>=0 and not unsure[i+1:j+1].any() and all(F0[k]>=0 for k in range(i,j+1)):groups.append((i,j))
+        elif cutb[j+1]>=0:st['grp_unsure']+=1
+        i=j+1
+    # (٤) النطق الصحيح لكل نفَس + اختيار طول المدّ الأقرب للمسموع
+    G_=[]
+    for (i,j) in groups:
+        fs=max(cutb[i],F0[i]-15);fe=min(cutb[j+1],F1[j]+60);d=(fe-fs)/50
+        if d<0.8 or d>cfg.get('maxdur',27.0):st['len_skip']+=1;continue
+        heard=greedy_str(LP[fs:fe]);c=[]
+        try:
+            for (mf,ar) in CANDS:
+                ph,pw=phon_words(txt(i,j),mf,ar);c.append((edlib.align(heard,ph)['editDistance'],mf,ar,ph,pw))
+        except Exception as e:
+            st['phon_err']+=1;continue
+        G_.append({'i':i,'j':j,'fs':fs,'fe':fe,'heard':heard,'c':c})
+    vote=collections.Counter()
+    for g in G_:
+        d2=min(c[0] for c in g['c'] if c[1]==2);d4=min(c[0] for c in g['c'] if c[1]==4)
+        if d2!=d4:vote[2 if d2<d4 else 4]+=1
+    mf=4 if vote[4]>=vote[2] else 2;st['mf']=mf
+    clips=[]
+    for g in G_:
+        d,_,ar,ph,pw=min((c for c in g['c'] if c[1]==mf),key=lambda c:(c[0],abs(c[2]-4)))
+        if len(ph)<4 or any(ch not in SYMSET for ch in ph):st['sym_skip']+=1;continue
+        fs,fe=g['fs'],g['fe'];lp=LP[fs:fe]
+        # (٥) التحقق: نحاذي الصوت مع المكتوب، ونفحص كل كلمة
+        toks=build_toks(pw,[False]*len(pw),lead=True,optfin=False)
+        if len(lp)<len(toks)+3:st['short']+=1;continue
+        path,_=viterbi(lp,toks);sc,ct,fr0,fr1=tok_scores(lp,toks,path)
+        wsc=[];wb=[];ok=True
+        for wi in range(len(pw)):
+            ks=[k for k,t in enumerate(toks) if t['w']==wi and t['s']>=0 and ct[k]>0]
+            need=[k for k,t in enumerate(toks) if t['w']==wi and t['s']>=0 and not t['opt']]
+            if not pw[wi]:wsc.append(0.0);wb.append([-1,-1]);continue
+            if not ks:ok=False;break
+            v=sorted(sc[k] for k in ks);miss=sum(1 for k in need if ct[k]==0)
+            wsc.append(float(np.mean(v[1:]) if len(v)>=3 else np.mean(v))-2.0*miss)
+            wb.append([int(min(fr0[k] for k in ks)),int(max(fr1[k] for k in ks))])
+        if not ok:st['rej_word']+=1;continue
+        extra=0
+        for f,sx in enumerate(path):
+            if sx%2==1 and toks[sx//2]['s']<0 and not low[fs+f]:extra+=1
+        allsc=float(np.nanmean(sc[[k for k,t in enumerate(toks) if t['s']>=0 and ct[k]>0]]))
+        r,_,n=uer(g['heard'],ph);mn=min(wsc)
+        rec_={'rid':rid,'s':s,'w':[ids[g['i']][0]+1,ids[g['i']][1],ids[g['j']][0]+1,ids[g['j']][1]],'dur':round((fe-fs)/50,2),'uer':round(r,3),'mf':mf,'ar':ar,'lab':ph,'pw':pw,'wb':wb,'wmin':round(mn,2),'sc':round(allsc,3),'extra':extra,'heard':g['heard'],'role':role}
+        good=r<=cfg['uer'] and mn>=cfg['wmin'] and allsc>=cfg['sc'] and extra<=cfg.get('extra',10)
+        if good:
+            st['ok']+=1;st['sec']+=(fe-fs)/50;rec_['mel']=raw_mel(x[fs*320:fe*320])[:, :2*(fe-fs)].astype(np.float16);clips.append(rec_)
+        else:
+            st['rej']+=1
+            if cfg.get('keep_rej'):rec_['mel']=None;clips.append(rec_)
+    st['words']=nw;st['aligned']=int((F0>=0).sum());st['groups']=len(groups);st['dur']=dur
+    return clips,dict(st)
+SYMSET=set(PHONEMES)
+def save(clips,name):
+    good=[c for c in clips if c.get('mel') is not None]
+    M=np.concatenate([c['mel'] for c in good],1) if good else np.zeros((80,0),np.float16)
+    off=np.cumsum([0]+[c['mel'].shape[1] for c in good]);meta=[]
+    for c,o0,o1 in zip(good,off[:-1],off[1:]):
+        m={k:v for k,v in c.items() if k!='mel'};m['o']=[int(o0),int(o1)];meta.append(m)
+    rej=[{k:v for k,v in c.items() if k!='mel'} for c in clips if c.get('mel') is None]
+    np.save(f'{OUT}/{name}.mel.npy',M);json.dump({'clips':meta,'rej':rej},open(f'{OUT}/{name}.json','w'),ensure_ascii=False)
+# حدود القبول: uer أقصى اختلاف بين المسموع والمكتوب · wmin أدنى درجة لكلمة (بعد استبعاد أسوأ حرف فيها) · sc متوسط درجات الحروف · gap أقل فجوة بين كلمتين نفحص عندها الوقف (×20 مللي ثانية)
+CFG={'hadr':{'uer':0.30,'wmin':-5.0,'sc':-1.2,'gap':8},'fast':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':9},
+     'slow':{'uer':0.20,'wmin':-4.0,'sc':-1.0,'gap':10},'style':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':10}}
+def run(plan,shard=0,nshard=1):
+    t0=time.time();tot=collections.Counter();jobs=[(j,s) for j in plan for s in j['surahs']]
+    for n,(job,s) in enumerate(jobs):
+        if n%nshard!=shard:continue
+        rid,role=job['rid'],job['role'];name=f"{job.get('set','train')}_{rid}_{s:03d}"
+        if os.path.exists(f'{OUT}/{name}.json'):continue
+        try:
+            cfg=dict(CFG[role]);cfg.update(job.get('cfg',{}))
+            clips,st=process(rid,s,role,cfg);save(clips,name);tot.update({k:v for k,v in st.items() if k in('ok','sec','rej','dur')})
+            print(f"{name} {role}: مقبول {st.get('ok',0)} ({st.get('sec',0):.0f}ث من {st.get('dur',0):.0f}ث) مرفوض {st.get('rej',0)} · محاذاة {st.get('aligned',0)}/{st.get('words',0)} · منفصل {st.get('mf')} · أخرى { {k:v for k,v in st.items() if k not in('ok','sec','rej','dur','words','aligned','groups','mf')} } | المجموع {tot['sec']/3600:.2f}س من {tot['dur']/3600:.2f}س | {time.time()-t0:.0f}ث",flush=True)
+        except Exception as e:
+            print('ERR',name,repr(e)[:300],flush=True)
+    print('DONE',shard,dict(tot),flush=True)
+if __name__=='__main__':
+    plan=json.load(open(sys.argv[1]));run(plan,int(sys.argv[2]) if len(sys.argv)>2 else 0,int(sys.argv[3]) if len(sys.argv)>3 else 1)
