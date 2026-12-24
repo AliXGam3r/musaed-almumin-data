@@ -23,7 +23,13 @@ with ThreadPoolExecutor(8) as ex:
     n=sum(ex.map(lambda f:get(B+f'data/{TAG}/'+f,D+'/'+f),idx.keys()))
 bad=[f for f,s in idx.items() if os.path.getsize(D+'/'+f)!=s];print('downloaded %.2f GB in %.0f s · mismatched %d'%(n/1e9,time.time()-t0,len(bad)),flush=True)
 assert not bad,bad[:5]
-env=dict(os.environ,MU_RES=W+'/out',PYTHONUNBUFFERED='1',MU_SMOKE='0',MU_NPROC='1',MU_OUT=D)
-p=subprocess.Popen([sys.executable,'-u','/tmp/mu/run_all.py'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
+# خطة تطابق البيانات المنزّلة تماماً، فلا يُعاد تجهيز شيء على هذا الجهاز
+plan={}
+for f in idx:
+    if f.endswith('.json'):
+        st,rid,su=f[:-5].split('_');plan.setdefault((st,rid),[]).append(int(su))
+json.dump([{'rid':rid,'role':'slow','set':st,'surahs':sorted(v)} for (st,rid),v in plan.items()],open('/tmp/plan_data.json','w'))
+env=dict(os.environ,MU_RES=W+'/out',PYTHONUNBUFFERED='1',MU_SMOKE='0',MU_NPROC='1',MU_OUT=D);env.pop('MU_SCALE',None)
+p=subprocess.Popen([sys.executable,'-u','/tmp/mu/run_all.py','/tmp/plan_data.json'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
 for line in p.stdout:print(line,end='',flush=True)
 print('exit',p.wait(),'· %.0f دقيقة'%((time.time()-t0)/60),flush=True)
