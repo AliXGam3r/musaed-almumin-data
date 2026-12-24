@@ -1,0 +1,45 @@
+# ينشر البيانات المجهّزة (من تشغيل tasmee-train) على مخزننا مؤقتاً ليُدرَّب عليها على جهاز فيه كرت شاشة. تُحذف بعد انتهاء التدريب.
+name: tasmee-publish-data
+on:
+  workflow_dispatch:
+    inputs:
+      run: {description: 'رقم تشغيل tasmee-train', required: true}
+      tag: {description: 'اسم المجلد', default: 'v3'}
+      delete: {description: 'اكتب yes لحذف المجلد بدل النشر', default: 'no'}
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train
+      - uses: actions/download-artifact@v4
+        if: inputs.delete != 'yes'
+        with:
+          pattern: mel-*
+          path: data
+          merge-multiple: true
+          run-id: ${{ inputs.run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: publish
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          if [ "${{ inputs.delete }}" = "yes" ]; then
+            aws s3 rm "s3://$B/d/train/data/${{ inputs.tag }}/" --recursive --only-show-errors --endpoint-url "$EP"; echo deleted; exit 0
+          fi
+          python3 -c "import os,json;d='data';json.dump({f:os.path.getsize(d+'/'+f) for f in sorted(os.listdir(d)) if f!='index.json'},open(d+'/index.json','w'))"
+          ls data | wc -l; du -sh data
+          aws s3 sync data/ "s3://$B/d/train/data/${{ inputs.tag }}/" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          aws s3 cp tools/tasmee-train/boot-v3.py "s3://$B/d/train/boot-v3.py" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "published d/train/data/${{ inputs.tag }}/"
