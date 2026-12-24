@@ -64,6 +64,7 @@ def greedy_str(LP):
         if i!=prev and i!=0:o.append(PHONEMES[i-1])
         prev=i
     return ''.join(o)
+SYMSET=set(PHONEMES)
 CANDS=[(mf,ar) for mf in (2,4) for ar in (2,4,6)];_MO={}
 def phon_words(text,mf,ar):
     # النطق الصحيح لمقطع (وقفاً في آخره) موزّعاً على كلماته
@@ -75,7 +76,9 @@ def phon_words(text,mf,ar):
             if m[j] is not None and m[j].end>e:e=m[j].end
         b.append(e);i+=len(w)+1
     b[-1]=len(ph)
-    return ph,[ph[b[k]:b[k+1]] for k in range(len(ws))]
+    # علامات رسم قد تبقى في ناتج المولّد عند الوقف (مثل ميم الإقلاب الصغيرة ۢ): ليست صوتاً، فتُحذف
+    pw=[''.join(c for c in ph[b[k]:b[k+1]] if c in SYMSET) for k in range(len(ws))]
+    return ''.join(pw),pw
 TANW=set('\u064b\u064c\u064d\u08f0\u08f1\u08f2')
 def process(rid,s,role,cfg):
     x=audio(rid,s);T=timing(rid,s);dur=len(x)/16000;st=collections.Counter()
@@ -133,9 +136,12 @@ def process(rid,s,role,cfg):
             if r>=max(8,0.5*G):cutb[i]=quietest(f-r+1,f+1);st['cut_same']+=1
             continue
         fa=max(0,F0[p0]-4);fb=min(NF,F1[p1]+12);lp=LP[fa:fb]
-        tA=build_toks(a1+a2,[k==len(a1)-1 for k in range(len(a1)+len(a2))],lead=True,optfin=False);tB=build_toks(bb,[False]*len(bb),lead=True,optfin=False)
-        if len(lp)<max(len(tA),len(tB))+3:unsure[i]=True;continue
-        pA,sA=viterbi(lp,tA);pB,sB=viterbi(lp,tB);d=sA-sB
+        try:
+            tA=build_toks(a1+a2,[k==len(a1)-1 for k in range(len(a1)+len(a2))],lead=True,optfin=False);tB=build_toks(bb,[False]*len(bb),lead=True,optfin=False)
+            if len(lp)<max(len(tA),len(tB))+3:unsure[i]=True;continue
+            pA,sA=viterbi(lp,tA);pB,sB=viterbi(lp,tB);d=sA-sB
+        except Exception as e:
+            unsure[i]=True;st['ab_err']+=1;continue
         if d>=cfg.get('ab',2.0):
             la=-1;fi=-1;k1=len(a1)-1
             for f,sx in enumerate(pA):
@@ -206,7 +212,6 @@ def process(rid,s,role,cfg):
             if cfg.get('keep_rej'):rec_['mel']=None;clips.append(rec_)
     st['words']=nw;st['aligned']=int((F0>=0).sum());st['groups']=len(groups);st['dur']=dur
     return clips,dict(st)
-SYMSET=set(PHONEMES)
 def save(clips,name):
     good=[c for c in clips if c.get('mel') is not None]
     M=np.concatenate([c['mel'] for c in good],1) if good else np.zeros((80,0),np.float16)
