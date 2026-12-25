@@ -14,7 +14,7 @@ def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
 A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
-       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4)
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4,rep_style=1.0,rep_hadr=1.0,slow_lo=0.95)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
@@ -48,7 +48,9 @@ class Shards:
         return np.ascontiguousarray(a[o[0]:o[1]].T,dtype=np.float32) if tm else np.array(a[:,o[0]:o[1]],dtype=np.float32)
 def tempo_range(role):
     # xhadr: حدر شديد (≈190 كلمة/د) نبطّئه أحياناً ليملأ ما بين 110 و170
-    return {'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}.get(role,(0.5,0.95,1.3))
+    p,lo,hi={'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}.get(role,(0.5,0.95,1.3))
+    # slow_lo<0.95: نبطّئ أحياناً أيضاً (قراءة متأنّية/تعليمية)؛ لا يُطبّق على الحدر (له مداه)
+    return (p,min(lo,A['slow_lo']),hi) if role not in('hadr','xhadr') else (p,lo,hi)
 def normalize(r):
     r=np.maximum(r,r.max()-8.0);return (r+4.0)/4.0
 def interp(seg,n):
@@ -202,7 +204,7 @@ def make(sh,item,mode,rng):
             c2=sh.items[idxs[q+1]][1];gap=max(0,2*(c2['fs']-c['fe'])) if ('fe' in c and 'fs' in c2) else 0;ext=0
             if train:
                 if gap and rng.random()<0.5:ext+=min(gap,500)
-                if rng.random()<0.2:ext+=rng.randrange(20,200)
+                if rng.random()<0.2 and not c.get('cont'):ext+=rng.randrange(20,200)      # cont: الجزء ينتهي وسط النفَس والتالي يكمله بلا سكتة
             elif gap:ext=min(gap,300)
             ext=min(ext,max(0,2880-tot-sum(ln[q+1:])))
             if ext>0:
@@ -266,6 +268,14 @@ def plan(sh,mode,rng):
                 while sh.nxt[j]>=0 and not used[sh.nxt[j]] and tot+ln[sh.nxt[j]]<=lim and len(ch)<8:
                     j=sh.nxt[j];ch.append(j);used[j]=True;tot+=ln[j]
             if mode!='join' or len(ch)>=2:its.append(tuple(ch))
+    if mode=='train' and (A['rep_style']>1 or A['rep_hadr']>1):
+        # موازنة الأساليب: المجوّد/المعلّم (style) والحدر قليلان في البيانات، فنكرّر مقاطعهما في الدورة (كل نسخة بتنويع مختلف)
+        ext=[]
+        for ch in its:
+            f={'style':A['rep_style'],'hadr':A['rep_hadr'],'xhadr':A['rep_hadr']}.get(sh.items[ch[0]][1]['role'],1.0)
+            k=int(f)-1+(1 if ((ch[0]*2654435761)%1000)/1000<f-int(f) else 0)
+            ext+=[ch]*max(0,k)
+        its=its+ext
     if mode!='train' and A['eval_n'] and len(its)>A['eval_n']:
         st=len(its)/A['eval_n'];its=[its[int(k*st)] for k in range(A['eval_n'])]
     return its,[sum(ln[i] for i in ch) for ch in its]

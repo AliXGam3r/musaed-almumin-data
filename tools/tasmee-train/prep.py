@@ -126,6 +126,23 @@ def phon_words(text,mf,ar):
     # علامات رسم قد تبقى في ناتج المولّد عند الوقف (مثل ميم الإقلاب الصغيرة ۢ): ليست صوتاً، فتُحذف
     pw=[''.join(c for c in ph[b[k]:b[k+1]] if c in SYMSET) for k in range(len(ws))]
     return ''.join(pw),pw
+def word_pos(ws,ph):
+    # بدايات الكلمات داخل نطق النفَس ph: نحاذي حروف الكلمات المفردة (من phon.json، وتقسيمها صحيح) مع ph ونُسقط الحدود عليه.
+    # (حدود الكلمات التي يعطيها المولّد نفسه تنزاح حرفاً فأكثر بعد بعض الأحكام، فلا يُعتمد عليها لقصّ جزء من نفَس.)
+    ref=''.join(ws);st=set();a=0
+    for w in ws:st.add(a);a+=len(w)
+    r=edlib.align(ref,ph,mode='NW',task='path');mp={};ri=0;hi=0
+    for n,op in re.findall(r'(\d+)([=XID])',r['cigar'] or ''):
+        for _ in range(int(n)):
+            if op=='D':hi+=1;continue
+            if ri in st and ri not in mp:mp[ri]=hi
+            ri+=1
+            if op!='I':hi+=1
+    pos=[];a=0
+    for w in ws:pos.append(mp.get(a,len(ph)));a+=len(w)
+    pos.append(len(ph))
+    for k in range(len(pos)-2,-1,-1):pos[k]=min(pos[k],pos[k+1])
+    return pos
 TANW=set('\u064b\u064c\u064d\u08f0\u08f1\u08f2')
 def tok_layout(pw):
     # رموز المقطع كما تبنيها المحاذاة (الحرف المكرر رمز واحد بعدد) مع كلمته وموضعه فيها وكم من تكراره داخل كلمته الأولى
@@ -216,26 +233,63 @@ def process(rid,s,role,cfg):
         elif d>-cfg.get('ab',2.0):unsure[i]=True;st['unsure']+=1
     if F0[0]>=0:r,f=lowrun(F0[0]-60,F0[0],quiet);cutb[0]=quietest(f-r+1,f+1) if r>=6 else max(0,F0[0]-12)
     if F1[nw-1]>=0:cutb[nw]=min(NF-1,F1[nw-1]+25)
-    groups=[];i=0
+    # كل «نفَس» = ما بين وقفتين مؤكدتين. الأصل أن يُحفظ كاملاً. ومع sub (للمجوّد والمعلّم، وأنفاسهما طويلة):
+    #   • نفَس فيه موضع لم نحسم أوقف القارئ عنده أم وصل: نحذف الكلمتين حول الموضع ونحفظ ما قبلهما وما بعدهما (نطقه لا يتأثر بالجواب)؛
+    #   • نفَس أطول من سياق النموذج: نقسمه عند حدود كلمات إلى أجزاء متتالية.
+    # الجزء يُكتب نطقه كما قيل داخل نفَسه (وصلاً عند موضع القطع)، ويُعلَّم بـcont إن انتهى وسط النفَس (فلا تُضاف بعده سكتة في التدريب).
+    SUB=cfg.get('sub',0);maxd=cfg.get('maxdur',27.0);groups=[];i=0
+    # نقطة القطع قبل الكلمة k (وسط النفَس): منتصف ما بين نهاية السابقة وبداية هذه؛ وإن لم تُحاذَ الجارة فعند حدّ الكلمة المحاذاة نفسها
+    cp=lambda k:int((F1[k-1]+F0[k]+1)//2) if (F1[k-1]>=0 and F0[k]>=0) else (int(F0[k]) if F0[k]>=0 else int(F1[k-1])+1)
     while i<nw:
         if cutb[i]<0:i+=1;continue
         j=i
         while j+1<nw and cutb[j+1]<0:j+=1
-        if cutb[j+1]>=0 and not unsure[i+1:j+1].any() and all(F0[k]>=0 for k in range(i,j+1)):groups.append((i,j))
-        elif cutb[j+1]>=0:st['grp_unsure']+=1
+        if cutb[j+1]>=0:
+            bad=[u for u in range(i+1,j+1) if unsure[u]];alg=all(F0[k]>=0 for k in range(i,j+1))
+            if not bad and alg:groups.append((i,j,i,j))
+            else:
+                st['grp_unsure']+=1
+                if SUB:
+                    brk={u-1 for u in bad}|{u for u in bad}|{k for k in range(i,j+1) if F0[k]<0};a_=i
+                    for k in range(i,j+2):
+                        if k==j+1 or k in brk:
+                            if k-a_>=3:groups.append((i,j,a_,k-1));st['sub_unsure']+=1
+                            a_=k+1
         i=j+1
     # (٤) النطق الصحيح لكل نفَس + اختيار طول المدّ الأقرب للمسموع
     G_=[]
-    for (i,j) in groups:
-        fs=max(cutb[i],F0[i]-25);fe=min(cutb[j+1],F1[j]+60);d=(fe-fs)/50
-        if d<0.8 or d>cfg.get('maxdur',27.0):st['len_skip']+=1;continue
-        heard=greedy_str(LP[fs:fe]);c=[]
+    edge=lambda i,j,a_,b_:(int(max(cutb[i],F0[i]-25)) if a_==i else cp(a_),int(min(cutb[j+1],F1[j]+60)) if b_==j else cp(b_+1))
+    pieces=[]
+    for (i,j,a_,b_) in groups:
+        fs,fe=edge(i,j,a_,b_);d=(fe-fs)/50
+        if d<0.8:st['len_skip']+=1;continue
+        if d<=maxd:pieces.append((i,j,a_,b_));continue
+        if not SUB:st['len_skip']+=1;continue
+        try:phc,_=phon_words(txt(i,j),4,2);P=word_pos(words[i:j+1],phc)
+        except Exception as e:st['phon_err']+=1;continue
+        # موضع قطع آمن: قبل الكلمة k، وليس بين الكلمتين حرف مدغم مشترك (آخر الأولى = أول الثانية) ولا كلمة بلا صوت
+        safe=lambda k:P[k-i]>P[k-1-i] and P[k+1-i]>P[k-i] and phc[P[k-i]-1]!=phc[P[k-i]]
+        n=int(np.ceil(d/(0.8*maxd)));cuts=[a_];ok=True
+        for q in range(1,n):
+            tq=fs+q*(fe-fs)/n;cand=[k for k in range(cuts[-1]+2,b_) if safe(k) and abs(cp(k)-tq)<=200]
+            if not cand:ok=False;break
+            cuts.append(max(cand,key=lambda k:(min(int(F0[k]-F1[k-1]),6),-abs(cp(k)-tq))))
+        if not ok:st['len_skip']+=1;continue
+        st['split']+=1
+        for q,k in enumerate(cuts):
+            e=cuts[q+1]-1 if q+1<len(cuts) else b_;f0_,f1_=edge(i,j,k,e)
+            if 0.8<=(f1_-f0_)/50<=maxd:pieces.append((i,j,k,e))
+            else:st['len_skip']+=1
+    for (i,j,a_,b_) in pieces:
+        fs,fe=edge(i,j,a_,b_);heard=greedy_str(LP[fs:fe]);c=[]
         try:
             for (mf,ar) in CANDS:
-                ph,pw=phon_words(txt(i,j),mf,ar);c.append((edlib.align(heard,ph)['editDistance'],mf,ar,ph,pw))
+                # نطق النفَس كاملاً، ثم كلماته الحقيقية (بالإسقاط) — ومنها كلمات هذا الجزء إن كان جزءاً
+                ph,_=phon_words(txt(i,j),mf,ar);P=word_pos(words[i:j+1],ph);pw=[ph[P[k-i]:P[k-i+1]] for k in range(a_,b_+1)];ph=''.join(pw)
+                c.append((edlib.align(heard,ph)['editDistance'],mf,ar,ph,pw))
         except Exception as e:
             st['phon_err']+=1;continue
-        G_.append({'i':i,'j':j,'fs':fs,'fe':fe,'heard':heard,'c':c})
+        G_.append({'i':a_,'j':b_,'fs':fs,'fe':fe,'heard':heard,'c':c,'cont':int(b_!=j),'mid':int(a_!=i)})
     vote=collections.Counter()
     for g in G_:
         d2=min(c[0] for c in g['c'] if c[1]==2);d4=min(c[0] for c in g['c'] if c[1]==4)
@@ -267,8 +321,15 @@ def process(rid,s,role,cfg):
         r,_,n=uer(g['heard'],ph);mn=min(wsc)
         rec_={'rid':rid,'s':s,'w':[ids[g['i']][0]+1,ids[g['i']][1],ids[g['j']][0]+1,ids[g['j']][1]],'dur':round((fe-fs)/50,2),'uer':round(r,3),'mf':mf,'ar':ar,'lab':ph,'pw':pw,'wb':wb,'wmin':round(mn,2),'sc':round(allsc,3),'extra':extra,'heard':g['heard'],'role':role}
         good=r<=cfg['uer'] and mn>=cfg['wmin'] and allsc>=cfg['sc'] and extra<=cfg.get('extra',10)
+        if g['cont']:rec_['cont']=1
+        if g['mid']:rec_['mid']=1
+        fe2=int(fe) if g['cont'] else max(int(min(cutb[g['j']+1],F1[g['j']]+150,fs+1475,NF)),int(fe))
         if good:
-            fe2=int(min(cutb[g['j']+1],F1[g['j']]+150,fs+1475,NF));fe2=max(fe2,int(fe))
+            # كلام غير مكتوب قبل أول حرف أو بعد آخر حرف داخل ما سنحفظه (كإعادة القارئ لأول الآية، أو ترديد خلفه): يُرفض المقطع.
+            # مدّ أطول من المكتوب يظهر رمزاً واحداً مكرراً فلا يُعدّ كلاماً زائداً (نشترط رمزين مختلفين على الأقل).
+            sy=[k for k,t in enumerate(toks) if t['s']>=0 and ct[k]>0];th=greedy_str(LP[fs+int(fr1[sy[-1]])+2:fe2]);hh=greedy_str(LP[fs:fs+max(0,int(fr0[sy[0]])-2)])
+            if (len(th)>=2 and len(set(th))>=2) or (len(hh)>=2 and len(set(hh))>=2):st['edge_speech']+=1;good=False
+        if good:
             st['ok']+=1;st['sec']+=(fe2-fs)/50;rec_['mel']=raw_mel(x[fs*320:fe2*320])[:, :2*(fe2-fs)].astype(np.float16)
             rec_['fs']=int(fs);rec_['fe']=int(fe2);rec_['dur']=round((fe2-fs)/50,2)
             lay=tok_layout(pw);sym=[k for k,t in enumerate(toks) if t['s']>=0]
@@ -280,7 +341,9 @@ def process(rid,s,role,cfg):
         else:
             st['rej']+=1
             if cfg.get('keep_rej'):rec_['mel']=None;clips.append(rec_)
-    st['words']=nw;st['aligned']=int((F0>=0).sum());st['groups']=len(groups);st['dur']=dur
+    if cfg.get('only_sub'):
+        keep=[c for c in clips if c.get('cont') or c.get('mid')];st['ok']=sum(1 for c in keep if c.get('mel') is not None);st['sec']=sum(c['dur'] for c in keep if c.get('mel') is not None);clips=keep
+    st['words']=nw;st['aligned']=int((F0>=0).sum());st['groups']=len(groups);st['dur']=dur;st['sub_ok']=sum(1 for c in clips if c.get('mel') is not None and (c.get('cont') or c.get('mid')))
     return clips,dict(st)
 def save(clips,name):
     good=[c for c in clips if c.get('mel') is not None]
@@ -292,12 +355,12 @@ def save(clips,name):
     np.save(f'{OUT}/{name}.mel.npy',M);json.dump({'clips':meta,'rej':rej},open(f'{OUT}/{name}.json','w'),ensure_ascii=False)
 # حدود القبول: uer أقصى اختلاف بين المسموع والمكتوب · wmin أدنى درجة لكلمة (بعد استبعاد أسوأ حرف فيها) · sc متوسط درجات الحروف · gap أقل فجوة بين كلمتين نفحص عندها الوقف (×20 مللي ثانية)
 CFG={'hadr':{'uer':0.30,'wmin':-5.0,'sc':-1.2,'gap':8},'xhadr':{'uer':0.40,'wmin':-6.0,'sc':-1.5,'gap':6},'fast':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':9},
-     'slow':{'uer':0.20,'wmin':-4.0,'sc':-1.0,'gap':10},'style':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':10}}
+     'slow':{'uer':0.20,'wmin':-4.0,'sc':-1.0,'gap':10},'style':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':10,'sub':1}}
 def run(plan,shard=0,nshard=1):
     t0=time.time();tot=collections.Counter();jobs=[(j,s) for j in plan for s in j['surahs']]
     for n,(job,s) in enumerate(jobs):
         if n%nshard!=shard:continue
-        rid,role=job['rid'],job['role'];name=f"{job.get('set','train')}_{rid}_{s:03d}"
+        rid,role=job['rid'],job['role'];name=f"{job.get('set','train')}_{rid}{job.get('sfx','')}_{s:03d}"
         if os.path.exists(f'{OUT}/{name}.json'):continue
         try:
             cfg=dict(CFG[role]);cfg.update(job.get('cfg',{}))
