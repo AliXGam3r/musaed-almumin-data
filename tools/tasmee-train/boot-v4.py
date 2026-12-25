@@ -2,7 +2,7 @@
 #   MU_DATA=<tag> MU_NAME=phon4a MU_A_EPOCHS=6 python -u boot-v4.py
 import os,sys,subprocess,urllib.request,tarfile,time,json,shutil,glob
 from concurrent.futures import ThreadPoolExecutor
-B='https://musaed-audio.fra1.digitaloceanspaces.com/d/train/';V=os.environ.get('MU_CODE','code-v3.tar.gz');TAG=os.environ.get('MU_DATA','v4');NAME=os.environ.get('MU_NAME','phon4a')
+B='https://musaed-audio.fra1.digitaloceanspaces.com/d/train/';V=os.environ.get('MU_CODE','code-v4.tar.gz');TAG=os.environ.get('MU_DATA','v4');NAME=os.environ.get('MU_NAME','phon4a')
 OUT=os.environ.get('MU_RES',os.getcwd()+'/out');os.makedirs(OUT,exist_ok=True);t0=time.time()
 def sh(c,**k):print('>>',' '.join(c)[:220],flush=True);return subprocess.run(c,**k)
 sh([sys.executable,'-m','pip','install','-q','edlib','faster-whisper','onnx','onnxruntime','pyarrow','soundfile'])

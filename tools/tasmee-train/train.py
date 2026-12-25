@@ -91,12 +91,13 @@ def perturb(m,pw,cut,tk,rng,kmax=2,only=None):
     picks.sort(key=lambda x:-x[2]);pw=list(pw);edits=[];done=[]
     for k,t,ra,rb,L in picks:
         ch=c[k];nk=n[k]
-        if t=='Ld':n2=4 if (nk==6 and rng.random()<0.3) else 2;Fq=n2/nk*rng.uniform(0.9,1.1)
-        elif t=='Lu':n2=4;Fq=rng.uniform(1.8,2.3)
-        elif t=='Lc':n2=0;Fq=rng.uniform(0.42,0.55)
-        elif t=='Vu':n2=2;Fq=rng.uniform(2.0,2.6)
-        elif t=='Nd':n2=2 if ch in NAS4 else 1;Fq=(0.45 if ch in NAS4 else 0.35)*rng.uniform(0.85,1.1)
-        else:n2=1;Fq=rng.uniform(0.42,0.55)
+        # نِسَب واضحة لا لبس فيها (قِسناها على النموذج الأساس: يسمع أغلبها كما نكتبها)
+        if t=='Ld':n2=4 if (nk==6 and rng.random()<0.3) else 2;Fq=n2/nk*rng.uniform(0.78,0.95)
+        elif t=='Lu':n2=4;Fq=rng.uniform(2.2,2.8)
+        elif t=='Lc':n2=0;Fq=rng.uniform(0.38,0.5)
+        elif t=='Vu':n2=2;Fq=rng.uniform(2.2,2.8)
+        elif t=='Nd':n2=2 if ch in NAS4 else 1;Fq=rng.uniform(0.32,0.42) if ch in NAS4 else rng.uniform(0.3,0.38)
+        else:n2=1;Fq=rng.uniform(0.3,0.4)
         a2,b2=2*ra,2*rb;old=b2-a2
         if old<2 or b2>m.shape[1]:continue
         new=int(round(old+(Fq-1)*2*L))
@@ -305,11 +306,16 @@ def main():
     for n,p in model.named_parameters():p.requires_grad=n.startswith('enc.') or n.startswith('heads.phonemes')
     opt=torch.optim.AdamW([{'params':[p for n,p in model.named_parameters() if n.startswith('enc.')],'lr':A['lr_enc']},{'params':list(model.heads['phonemes'].parameters()),'lr':A['lr_head']}],weight_decay=A['wd'])
     nb=len(batches(tr,A['frames'],'train',random.Random(1)));total=A['max_steps'] or nb*A['epochs'];base=[g['lr'] for g in opt.param_groups]
-    def lr_at(s):return (s+1)/A['warm'] if s<A['warm'] else 0.1+0.9*0.5*(1+math.cos(math.pi*min(1.0,(s-A['warm'])/max(1,total-A['warm']))))
+    T0=[time.time()]
+    def lr_at(s):
+        # تسخين ثم هبوط تدريجي؛ عند تحديد زمن للتدريب (أجهزة بلا كرت شاشة) يهبط بحسب الزمن المنقضي لا عدد الخطوات
+        if s<A['warm']:return (s+1)/A['warm']
+        pr=(time.time()-T0[0])/(A['max_min']*60) if A['max_min'] else (s-A['warm'])/max(1,total-A['warm'])
+        return 0.1+0.9*0.5*(1+math.cos(math.pi*min(1.0,pr)))
     scaler=torch.amp.GradScaler('cuda',enabled=dev=='cuda');log=open(RUN+'/train_log.jsonl','a')
     ev0=evalall(model,va,dev)
     print('قبل التدريب:',brief(ev0),flush=True);log.write(json.dumps({'epoch':0,'val':ev0},ensure_ascii=False)+'\n');log.flush()
-    best=score(ev0);save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'),ensure_ascii=False);step=0;t0=time.time();stop=False
+    best=score(ev0);save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'),ensure_ascii=False);step=0;t0=time.time();T0[0]=t0;stop=False
     for ep in range(1,A['epochs']+1):
         model.train();ls=0;ln=0
         for mel,fr,ids,labs,roles,_ in loader(tr,'train',rng):
