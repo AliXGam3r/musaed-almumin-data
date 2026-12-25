@@ -14,7 +14,7 @@ def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
 A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
-       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4,rep_style=1.0,rep_hadr=1.0,slow_lo=0.95)
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4,rep_style=1.0,rep_hadr=1.0,slow_lo=0.95,p_vow=0.0)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
@@ -129,6 +129,36 @@ def perturb(m,pw,cut,tk,rng,kmax=2,only=None):
             return y
         cut=[mp(x) for x in cut]
     return m,pw,cut,done
+EMPH=set('صضطظقخغر')
+def vowel_swap(m,pw,tk,rng,kmax=2,lo=-0.2,hi=0.8):
+    # خطأ حركة مصنوع: نبدّل جسم حركة قصيرة (فتحة/ضمة/كسرة) بجسم حركة أخرى مختلفة من المقطع نفسه (القارئ نفسه)، ونكتب في الملصق
+    # الحركة التي صارت تُسمع. المدة لا تتغيّر. جسم الحركة قِسناه: من قبل أول إطار لرمزها بخُمس المسافة إلى الرمز التالي حتى 80% منها
+    # (بهذا يسمع النموذج الأساس الحركة الجديدة كما نكتبها في ~85% من المواضع؛ بوسط الحركة فقط 7%).
+    # لا نبدّل حركة قبل واو/ياء ساكنة (حرف لين)، ونأخذ البديل من سياق مثله تفخيماً وترقيقاً (فتحة المفخّم غير فتحة المرقّق).
+    # الغاية: أن يكتب النموذج الحركة التي يسمعها لا التي يتوقعها من حفظه للنص — وهذا أكثر ما يخطئ فيه القارئ.
+    c=tk['c'];n=tk['n'];w=tk['w'];p=tk['p'];f=tk['f'];N=len(c);T=m.shape[1];cand=[]
+    for k in range(N-1):
+        if c[k] not in LMAP or n[k]!=1 or f[k]<0 or f[k+1]<0 or c[k+1] in LSET or k==0:continue
+        if c[k+1] in 'وي' and (k+2>=N or c[k+2] not in LMAP):continue
+        a=2*f[k];b=2*f[k+1];L=b-a
+        if L<6 or L>36 or b>T:continue
+        ra=a+int(round(lo*L));rb=a+max(3,int(round(hi*L)))
+        if ra<0 or rb-ra<3:continue
+        cand.append((k,ra,rb,c[k-1] in EMPH))
+    if len(cand)<2:return m,pw,[]
+    m=m.copy();pw=list(pw);done=[];used=set()
+    for _ in range(rng.randint(1,kmax)):
+        k,a,b,em=rng.choice(cand)
+        if any(abs(k-x)<4 for x in used):continue
+        ds=[x for x in cand if c[x[0]]!=c[k] and abs(x[0]-k)>=2 and x[0] not in used and x[3]==em and 0.55<=(x[2]-x[1])/(b-a)<=1.8]
+        if not ds:continue
+        d,da,db,_=rng.choice(ds);wi=w[k];pos=p[k];s_=pw[wi]
+        if pos>=len(s_) or s_[pos]!=c[k]:continue
+        seg=interp(m[:,da:db],b-a);old=m[:,a:b].copy()
+        seg=seg+float(np.clip(old.mean()-seg.mean(),-0.6,0.6))          # نفس الجهارة تقريباً (القيم لوغاريتمية)
+        seg[:,-1]=0.5*(seg[:,-1]+old[:,-1])                             # وصل ناعم عند آخره
+        m[:,a:b]=seg;pw[wi]=s_[:pos]+c[d]+s_[pos+1:];used.add(k);done.append((c[k],c[d]))
+    return m,pw,done
 def donor(sh,idx,rng):
     # كلمة من مقطع آخر للقارئ نفسه في السورة نفسها (لاستبدال كلمة بها)
     k=sh.items[idx][0];lo,hi=sh.rng_of[k]
@@ -164,7 +194,9 @@ def part(sh,idx,train,rng,head,tail):
     edited=False
     if c.get('tk') and u<A['p_len']:
         m,pw,cut,done=perturb(m,pw,cut,c['tk'],rng);edited=bool(done)
-    elif u<A['p_len']+A['p_splice'] and n>=4:
+    elif c.get('tk') and u<A['p_len']+A['p_vow']:
+        m,pw,done=vowel_swap(m,pw,c['tk'],rng);edited=bool(done)
+    elif u<A['p_len']+A['p_vow']+A['p_splice'] and n>=4:
         okv=[bool(x) and x[-1] in VOW for x in pw];op=rng.choice(['del','rep','swap','sub']);cand=[i for i in range(1,n-1) if okv[i-1] and okv[i]]
         if op=='swap':cand=[i for i in cand if i+1<n-1 and okv[i+1]]
         if cand:
