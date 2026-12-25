@@ -1,0 +1,24 @@
+# يرفع ملفات tools/tasmee-train/pub/ إلى مخزننا تحت d/train/ (ملفات صغيرة للتشغيل البعيد)
+name: tasmee-put
+on:
+  workflow_dispatch: {}
+jobs:
+  put:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train
+      - name: upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 sync tools/tasmee-train/pub/ "s3://$B/d/train/" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          ls -la tools/tasmee-train/pub
