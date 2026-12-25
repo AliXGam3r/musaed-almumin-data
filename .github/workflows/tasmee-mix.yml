@@ -1,0 +1,65 @@
+# مزج أوزان نموذج مدرَّب مع النموذج الأساس بنِسَب مختلفة (0 = الأساس، 1 = المدرَّب) ثم تصدير كل مزيج وقياسه ببوابة القبول
+# ورفعه إلى d/train/out/<tag>-mixNN/ . الغاية: أخذ مكسب التدريب (القراءة السريعة) مع الحفاظ على دقة الأساس في أطوال المدود والغنّات عند المتعلمين.
+name: tasmee-mix
+on:
+  workflow_dispatch:
+    inputs:
+      a: {description: 'رابط أوزان النموذج المدرَّب (.safetensors)', required: true}
+      tag: {description: 'اسم النتيجة', default: 'v4s-r1'}
+      alphas: {description: 'نِسَب المزج (JSON)', default: '[0.35,0.5,0.65,0.8]'}
+      b: {description: 'رابط أوزان بديلة عن الأساس (اختياري)', default: ''}
+jobs:
+  mix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        alpha: ${{ fromJSON(inputs.alphas) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            train
+            tools/tasmee-train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers safetensors numpy edlib faster-whisper onnx onnxruntime awscli pyarrow soundfile
+      - name: mix, export, gate
+        run: |
+          AL=${{ matrix.alpha }}; T=${{ inputs.tag }}-mix$(python3 -c "print(int(round(float('$AL')*100)))"); echo "T=$T" >> $GITHUB_ENV
+          curl -sSf -o /tmp/a.safetensors "${{ inputs.a }}"
+          B=train/base-tajweed-v2.safetensors
+          if [ -n "${{ inputs.b }}" ]; then curl -sSf -o /tmp/b.safetensors "${{ inputs.b }}"; B=/tmp/b.safetensors; fi
+          mkdir -p /tmp/run out tools/tasmee-train/base
+          MIX_A=/tmp/a.safetensors MIX_B=$B MIX_AL=$AL python - <<'PY'
+          import os,torch
+          from safetensors.torch import load_file,save_file
+          a=load_file(os.environ['MIX_A']);b=load_file(os.environ['MIX_B']);al=float(os.environ['MIX_AL']);o={}
+          assert set(a)==set(b),'مفاتيح الأوزان مختلفة'
+          for k,v in a.items():o[k]=(al*v.double()+(1-al)*b[k].double()).float() if v.is_floating_point() else v
+          save_file(o,'/tmp/run/best.safetensors');print('mix',al,'->',len(o),'tensors')
+          PY
+          echo '{"epoch":"mix"}' > /tmp/run/best.json
+          python tools/tasmee-train/getdata.py v4 data val
+          cp train/base-tajweed-v2-int8.onnx tools/tasmee-train/base/model-int8.onnx && cp train/base-tajweed-v2.safetensors tools/tasmee-train/base/model.safetensors
+          MU_OUT=$PWD/data python -u tools/tasmee-train/export.py /tmp/run $T $PWD/out
+          cp /tmp/run/best.safetensors out/$T.safetensors
+          bash tools/tasmee-train/gate/run.sh $PWD/out/$T-int8.onnx $T all | tee out/$T-gate.txt
+          cp tools/tasmee-train/gate/gate_$T.json out/ || true
+          ls -la out
+      - name: upload to our storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 cp out/ "s3://$B/d/train/out/$T/" --recursive --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "uploaded to d/train/out/$T/"
