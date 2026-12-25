@@ -1,23 +1,42 @@
-# تدريب إضافي للنموذج الصوتي على بياناتنا المجهّزة. الهدف: أن يسمع التلاوة السريعة (الحدر) وأساليب المعلّم والمجوّد
-# بدقة أعلى، دون أن يفقد دقته في المرتّل ولا قدرته على سماع الخطأ كما قيل (لذلك نضيف أمثلة «خطأ مصنوع»: حذف كلمة/تكرارها/تبديل كلمتين).
+# تدريب إضافي للنموذج الصوتي على بياناتنا المجهّزة (الإصدار ٤).
+# الهدف: أن يسمع التلاوة السريعة (الحدر) وأساليب المعلّم والمجوّد بدقة أعلى، دون أن يفقد أمرين:
+#   (أ) السماع المتصل: التطبيق يسمع تلاوة متواصلة فيها وقفات، لا مقطعاً واحداً ينتهي بانتهاء الملف. لذلك نضمّ المقاطع المتتالية
+#       (بسكتاتها الحقيقية) في مثال واحد، ونقصّ أول المثال وآخره عند حدود الكلمات كما تفعل نافذة السماع.
+#   (ب) الأمانة: أن يكتب ما قيل لا ما «ينبغي» أن يُقال. لذلك نصنع أخطاء حقيقية الصوت ونعطيها ملصقها الصحيح:
+#       حذف كلمة/تكرارها/تبديل كلمتين/استبدال كلمة بأخرى، وتقصير المدّ والغنّة والشدّة وإطالة الحركة (بتمديد زمن الصوت نفسه).
 import os,sys,json,glob,math,random,time,collections,numpy as np,torch,torch.nn.functional as F
 HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
 from common import build,PHONEMES,SYM
-from units import uer,cer
+from units import uer,cer,SKX
+import edlib
+def raw(x):return ''.join(ch for ch in x if ch not in SKX and ch!=' ')
+def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
-A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_crop=0.3,p_splice=0.15,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0)
+A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0)
 for k,v in os.environ.items():
-    if k.startswith('MU_A_'):A[k[5:].lower()]=type(A[k[5:].lower()])(v)
-VOW='َُِاۦۥ'
+    if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
+VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
+try:NW={k:len(v.split('|')) for k,v in json.load(open(HERE+'/phon.json',encoding='utf8')).items()}
+except Exception:NW={}
 class Shards:
     def __init__(self,prefix):
-        self.M=[];self.items=[]
+        self.M=[];self.items=[];self.rng_of={}
         for jf in sorted(glob.glob(f'{DATA}/{prefix}_*.json')):
-            d=json.load(open(jf))['clips']
+            d=json.load(open(jf,encoding='utf8'))['clips']
             if not d:continue
-            self.M.append(jf[:-5]+'.mel.npy');k=len(self.M)-1
+            self.M.append(jf[:-5]+'.mel.npy');k=len(self.M)-1;b=len(self.items)
             for c in d:self.items.append((k,c))
+            self.rng_of[k]=(b,len(self.items))
+        # المقطع التالي مباشرة في التلاوة (نفس الملف، والكلمة التالية تماماً)
+        self.nxt=[-1]*len(self.items)
+        for i in range(len(self.items)-1):
+            k,c=self.items[i];k2,c2=self.items[i+1]
+            if k!=k2:continue
+            a1,w1=c['w'][2],c['w'][3];nw=NW.get(f"{c['s']}:{a1}")
+            if not nw:continue
+            if (c2['w'][0],c2['w'][1])==((a1,w1+1) if w1+1<nw else (a1+1,0)):self.nxt[i]=i+1
         self._mm={}
     def mel(self,k,o):
         if k not in self._mm:self._mm[k]=np.load(self.M[k],mmap_mode='r')
@@ -26,33 +45,155 @@ def tempo_range(role):
     return {'hadr':(0.5,0.92,1.12),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}[role]
 def normalize(r):
     r=np.maximum(r,r.max()-8.0);return (r+4.0)/4.0
-def make(sh,idx,train,rng):
+def interp(seg,n):
+    n=int(n)
+    if n==seg.shape[1]:return seg
+    return F.interpolate(torch.from_numpy(np.ascontiguousarray(seg,dtype=np.float32))[None],size=n,mode='linear',align_corners=False)[0].numpy()
+def word_cuts(wb,T):
+    # حدود الكلمات بإطارات الـmel: منتصف المسافة بين آخر صوت في الكلمة وأول صوت في التي بعدها
+    n=len(wb);cut=[0]+[int(wb[i][1]+wb[i+1][0]+1) for i in range(n-1)]+[T]
+    return [min(T,max(0,x)) for x in cut]
+def perturb(m,pw,cut,tk,rng,kmax=2,only=None):
+    # خطأ طول مصنوع: نمدّد أو نضغط زمن صوت واحد (مدّ/غنّة/شدّة/حركة) من وسطه، ونكتب في الملصق ما صار يُسمع فعلاً
+    c=tk['c'];n=tk['n'];n1=tk['n1'];w=tk['w'];p=tk['p'];f=tk['f'];e=tk['e'];N=len(c)
+    nx=[-1]*N;last=-1
+    for k in range(N-1,-1,-1):
+        nx[k]=last
+        if f[k]>=0:last=k
+    cand=collections.defaultdict(list)
+    for k in range(N):
+        if f[k]<0 or n1[k]!=n[k]:continue
+        ch=c[k];q=nx[k]
+        if ch in LSET:
+            if q<0 or k==0 or f[k-1]<0 or c[k-1] not in LMAP or w[k-1]!=w[k]:continue
+            a=f[k-1];L=f[q]-a
+            if L<5:continue
+            ra=a+max(1,math.ceil(0.15*L));rb=a+int(0.65*L)
+            if n[k]>=4:cand['Ld'].append((k,ra,rb,L))
+            elif n[k]==2:cand['Lu'].append((k,ra,rb,L));cand['Lc'].append((k,ra,rb,L))
+        elif ch in LMAP:
+            if q!=k+1 or c[q] in LSET or w[q]!=w[k]:continue
+            a=f[k];L=f[q]-a
+            if L<4 or L>16:continue
+            cand['Vu'].append((k,a+1,a+max(2,int(round(0.6*L))),L))
+        elif n[k]>=2:
+            a=f[k];b=e[k];D=b-a
+            if ch in NAS4 and n[k]==4 and D>=6:cand['Nd'].append((k,a+max(1,math.ceil(0.2*D)),b-int(0.15*D),D+2))
+            elif ch in NAS3 and n[k]>=3 and D>=5:cand['Nd'].append((k,a+max(1,math.ceil(0.2*D)),b-int(0.15*D),D+2))
+            elif n[k]==2 and ch not in NAS4 and ch not in NAS3 and ch!='ء' and D>=3:cand['Cd'].append((k,a+1,b,D+2))
+    types=sorted(t for t in cand if only is None or t in only)
+    if not types:return m,pw,cut,[]
+    picks=[]
+    for _ in range(rng.randint(1,kmax)):
+        t=rng.choice(types);k,ra,rb,L=rng.choice(cand[t])
+        if any(abs(k-x[0])<4 for x in picks):continue
+        picks.append((k,t,ra,rb,L))
+    picks.sort(key=lambda x:-x[2]);pw=list(pw);edits=[];done=[]
+    for k,t,ra,rb,L in picks:
+        ch=c[k];nk=n[k]
+        if t=='Ld':n2=4 if (nk==6 and rng.random()<0.3) else 2;Fq=n2/nk*rng.uniform(0.9,1.1)
+        elif t=='Lu':n2=4;Fq=rng.uniform(1.8,2.3)
+        elif t=='Lc':n2=0;Fq=rng.uniform(0.42,0.55)
+        elif t=='Vu':n2=2;Fq=rng.uniform(2.0,2.6)
+        elif t=='Nd':n2=2 if ch in NAS4 else 1;Fq=(0.45 if ch in NAS4 else 0.35)*rng.uniform(0.85,1.1)
+        else:n2=1;Fq=rng.uniform(0.42,0.55)
+        a2,b2=2*ra,2*rb;old=b2-a2
+        if old<2 or b2>m.shape[1]:continue
+        new=int(round(old+(Fq-1)*2*L))
+        if new<2:
+            new=2
+            if (2*L-old+new)/(2*L)>Fq+0.2:continue
+        wi=w[k];pos=p[k];s=pw[wi]
+        if t=='Vu':
+            if pos>=len(s) or s[pos]!=ch:continue
+            pw[wi]=s[:pos+1]+LMAP[ch]*2+s[pos+1:]
+        else:
+            if s[pos:pos+nk]!=ch*nk:continue
+            pw[wi]=s[:pos]+ch*n2+s[pos+nk:]
+        m=np.concatenate([m[:,:a2],interp(m[:,a2:b2],new),m[:,b2:]],1);edits.append((a2,b2,new));done.append(t)
+    if edits:
+        def mp(x):
+            y=x
+            for a2,b2,new in edits:
+                if x>=b2:y+=new-(b2-a2)
+                elif x>a2:y+=int((x-a2)*(new/(b2-a2)-1))
+            return y
+        cut=[mp(x) for x in cut]
+    return m,pw,cut,done
+def donor(sh,idx,rng):
+    # كلمة من مقطع آخر للقارئ نفسه في السورة نفسها (لاستبدال كلمة بها)
+    k=sh.items[idx][0];lo,hi=sh.rng_of[k]
+    for _ in range(4):
+        j=rng.randrange(lo,hi)
+        if j==idx:continue
+        c2=sh.items[j][1];pw2=c2['pw'];wb2=c2['wb'];n2=len(pw2)
+        if n2<3 or not all(b[0]>=0 for b in wb2):continue
+        okv=[bool(x) and x[-1] in VOW for x in pw2];cand=[i for i in range(1,n2-1) if okv[i-1] and okv[i]]
+        if not cand:continue
+        i=rng.choice(cand);o=c2['o'];cut2=word_cuts(wb2,o[1]-o[0])
+        if cut2[i+1]-cut2[i]<8:continue
+        return sh.mel(k,(o[0]+cut2[i],o[0]+cut2[i+1])),pw2[i]
+    return None
+def part(sh,idx,train,rng,head,tail):
     k,c=sh.items[idx];m=sh.mel(k,c['o']);pw=list(c['pw']);wb=c['wb'];n=len(pw);T=m.shape[1]
-    lab=c['lab']
-    if train and n>=4 and all(b[0]>=0 for b in wb):
-        # حدود الكلمات بإطارات الـmel (منتصف المسافة بين كلمتين)
-        cut=[0]+[int(wb[i][1]+wb[i+1][0]+1) for i in range(n-1)]+[T]   # (f1+f0)/2 ×2
-        cut=[min(T,max(0,x)) for x in cut];okv=[bool(w) and w[-1] in VOW for w in pw]
-        u=rng.random()
-        if u<A['p_splice']:
-            cand=[i for i in range(1,n-1) if okv[i-1] and okv[i]];op=rng.choice(['del','rep','swap'])
-            if op=='swap':cand=[i for i in cand if i+1<n-1 and okv[i+1]]
-            if cand:
-                i=rng.choice(cand);seg=lambda a,b:m[:,cut[a]:cut[b]]
-                if op=='del':m=np.concatenate([seg(0,i),seg(i+1,n)],1);pw=pw[:i]+pw[i+1:]
-                elif op=='rep':m=np.concatenate([seg(0,i+1),seg(i,n)],1);pw=pw[:i+1]+pw[i:]
-                else:m=np.concatenate([seg(0,i),seg(i+1,i+2),seg(i,i+1),seg(i+2,n)],1);pw=pw[:i]+[pw[i+1],pw[i]]+pw[i+2:]
-                lab=''.join(pw)
-        elif u<A['p_splice']+A['p_crop']:
-            i=rng.randrange(0,n-1);j=rng.randrange(i+1,n)
-            if (j-i+1)<n and cut[j+1]-cut[i]>=120:m=m[:,cut[i]:cut[j+1]];lab=''.join(pw[i:j+1])
-    if not lab:lab=c['lab'];m=sh.mel(k,c['o'])
+    if not train or n<2 or not all(b[0]>=0 for b in wb) or ''.join(pw)!=c['lab']:return m,pw
+    cut=word_cuts(wb,T)
+    if any(cut[i]>cut[i+1] for i in range(n)):return m,pw
+    u=rng.random()
+    if c.get('tk') and u<A['p_len']:
+        m,pw,cut,_=perturb(m,pw,cut,c['tk'],rng)
+    elif u<A['p_len']+A['p_splice'] and n>=4:
+        okv=[bool(x) and x[-1] in VOW for x in pw];op=rng.choice(['del','rep','swap','sub']);cand=[i for i in range(1,n-1) if okv[i-1] and okv[i]]
+        if op=='swap':cand=[i for i in cand if i+1<n-1 and okv[i+1]]
+        if cand:
+            i=rng.choice(cand);seg=lambda a,b:m[:,cut[a]:cut[b]];ok=True
+            if op=='del':m=np.concatenate([seg(0,i),seg(i+1,n)],1);pw=pw[:i]+pw[i+1:]
+            elif op=='rep':m=np.concatenate([seg(0,i+1),seg(i,n)],1);pw=pw[:i+1]+pw[i:]
+            elif op=='swap':m=np.concatenate([seg(0,i),seg(i+1,i+2),seg(i,i+1),seg(i+2,n)],1);pw=pw[:i]+[pw[i+1],pw[i]]+pw[i+2:]
+            else:
+                d=donor(sh,idx,rng)
+                if d is not None:m=np.concatenate([seg(0,i),d[0],seg(i+1,n)],1);pw=pw[:i]+[d[1]]+pw[i+1:]
+                else:ok=False
+            if ok:cut=None
+    # قصّ أول المثال وآخره عند حدود الكلمات (كما تبدأ نافذة السماع وتنتهي وسط الكلام)
+    if cut is not None and len(pw)>=3:
+        if head and rng.random()<A['p_crop']:
+            a=rng.randrange(1,len(pw)-1)
+            if m.shape[1]-cut[a]>=80:m=m[:,cut[a]:];pw=pw[a:];cut=[x-cut[a] for x in cut[a:]]
+        if tail and len(pw)>=3 and rng.random()<A['p_crop']:
+            b=rng.randrange(2,len(pw))
+            if cut[b]>=80:m=m[:,:cut[b]];pw=pw[:b];cut=cut[:b+1]
+    return m,pw
+def make(sh,item,mode,rng):
+    train=mode=='train';idxs=tuple(item) if isinstance(item,(tuple,list)) else (item,)
+    role=sh.items[idxs[0]][1]['role'];lab0=''.join(sh.items[i][1]['lab'] for i in idxs);ms=[];labs=[];tot=0
+    ln=[sh.items[i][1]['o'][1]-sh.items[i][1]['o'][0] for i in idxs]
+    for q,idx in enumerate(idxs):
+        kq,c=sh.items[idx]
+        if mode=='pert':
+            m=sh.mel(kq,c['o']);pw=list(c['pw'])
+            if c.get('tk') and all(b[0]>=0 for b in c['wb']) and ''.join(pw)==c['lab']:m,pw,_,_=perturb(m,pw,word_cuts(c['wb'],m.shape[1]),c['tk'],rng)
+        else:m,pw=part(sh,idx,train,rng,q==0,q==len(idxs)-1)
+        ms.append(m);labs.append(''.join(pw));tot+=m.shape[1]
+        if q<len(idxs)-1:
+            # السكتة بين المقطعين: نعيد طولها الحقيقي (المخزَّن منها ٣ث فقط) ونطيلها أحياناً، بتكرار إطارات هادئة من آخر المقطع
+            c2=sh.items[idxs[q+1]][1];gap=max(0,2*(c2['fs']-c['fe'])) if ('fe' in c and 'fs' in c2) else 0;ext=0
+            if train:
+                if gap and rng.random()<0.5:ext+=min(gap,500)
+                if rng.random()<0.2:ext+=rng.randrange(20,200)
+            elif gap:ext=min(gap,300)
+            ext=min(ext,max(0,2880-tot-sum(ln[q+1:])))
+            if ext>0:
+                tl=m[:,-min(6,m.shape[1]):];ms.append(tl[:,[rng.randrange(tl.shape[1]) for _ in range(ext)]]);tot+=ext
+    m=np.concatenate(ms,1) if len(ms)>1 else ms[0];lab=''.join(labs)
+    if not lab or any(ch not in SYM for ch in lab):
+        k,c=sh.items[idxs[0]];m=sh.mel(k,c['o']);lab=c['lab'];lab0=lab
     ids=[SYM[ch] for ch in lab];need=len(ids)+sum(1 for a,b in zip(ids,ids[1:]) if a==b)
     if train:
-        p,lo,hi=tempo_range(c['role'])
+        p,lo,hi=tempo_range(role)
         if rng.random()<p:
-            r=rng.uniform(lo,hi);nt=int(round(m.shape[1]/r));nt=max(nt,int(2*1.25*need)+8)
-            if nt!=m.shape[1]:m=F.interpolate(torch.from_numpy(m)[None],size=nt,mode='linear',align_corners=False)[0].numpy()
+            r=rng.uniform(lo,hi);nt=int(round(m.shape[1]/r));nt=min(LIM,max(nt,int(2*1.25*need)+8))
+            if nt!=m.shape[1]:m=interp(m,nt)
         S=float(np.percentile(m,90))
         if rng.random()<0.3:   # ضجيج خفيف
             snr=rng.uniform(12,35);tilt=rng.uniform(-1.5,0.5);nz=(S-snr/10)+tilt*(np.arange(80)[:,None]/80-0.5)+np.random.default_rng(rng.randrange(2**31)).normal(0,0.12,m.shape).astype(np.float32)
@@ -64,68 +205,114 @@ def make(sh,idx,train,rng):
             w=rng.randrange(2,7);b0=rng.randrange(0,80-w);m=m.copy();m[b0:b0+w]=m.min()
         pa,pb=rng.randrange(20,80),rng.randrange(20,80)
     else:pa=pb=40
+    if m.shape[1]>LIM:m=m[:,:LIM]
+    pb=max(2,min(pb,3000-m.shape[1]-pa))
     m=np.concatenate([np.full((80,pa),-10.0,np.float32),np.maximum(m,-10.0),np.full((80,pb),-10.0,np.float32)],1)
     if m.shape[1]>3000:m=m[:,:3000]
     if m.shape[1]%2:m=m[:,:-1]
-    return normalize(m).astype(np.float32),ids,lab,c['role']
+    return normalize(m).astype(np.float32),ids,lab,role,lab0
+def plan(sh,mode,rng):
+    # أمثلة الدورة: مقطع مفرد، أو سلسلة مقاطع متتالية تُضمّ في مثال واحد
+    n=len(sh.items);ln=[sh.items[i][1]['o'][1]-sh.items[i][1]['o'][0] for i in range(n)]
+    if mode in('single','pert'):its=[(i,) for i in range(n)]
+    else:
+        its=[];used=[False]*n
+        for i in range(n):
+            if used[i]:continue
+            ch=[i];used[i]=True;tot=ln[i]
+            if mode=='join' or rng.random()<A['p_join']:
+                lim=2000 if mode=='join' else rng.randrange(700,A['join_max']+1);j=i
+                while sh.nxt[j]>=0 and not used[sh.nxt[j]] and tot+ln[sh.nxt[j]]<=lim and len(ch)<8:
+                    j=sh.nxt[j];ch.append(j);used[j]=True;tot+=ln[j]
+            if mode!='join' or len(ch)>=2:its.append(tuple(ch))
+    if mode!='train' and A['eval_n'] and len(its)>A['eval_n']:
+        st=len(its)/A['eval_n'];its=[its[int(k*st)] for k in range(A['eval_n'])]
+    return its,[sum(ln[i] for i in ch) for ch in its]
 class DS(torch.utils.data.Dataset):
-    def __init__(self,sh,batches,train):self.sh=sh;self.b=batches;self.train=train
+    def __init__(self,sh,batches,mode):self.sh=sh;self.b=batches;self.mode=mode
     def __len__(self):return len(self.b)
     def __getitem__(self,i):
-        rng=random.Random((torch.initial_seed()+i*7919)%2**31) if self.train else random.Random(i)
-        its=[make(self.sh,j,self.train,rng) for j in self.b[i]];T=max(x[0].shape[1] for x in its)
-        mel=np.zeros((len(its),80,T),np.float32);fr=[]
+        if self.mode=='train':
+            rng=random.Random((torch.initial_seed()+i*7919)%2**31);its=[make(self.sh,j,self.mode,rng) for j in self.b[i]]
+        else:its=[make(self.sh,j,self.mode,random.Random(j[0]*13+5)) for j in self.b[i]]
+        T=max(x[0].shape[1] for x in its);mel=np.zeros((len(its),80,T),np.float32);fr=[]
         for q,x in enumerate(its):
             t=x[0].shape[1];mel[q,:,:t]=x[0];mel[q,:,t:]=x[0].min();fr.append(t)
-        return torch.from_numpy(mel),torch.tensor(fr),[x[1] for x in its],[x[2] for x in its],[x[3] for x in its]
-def batches(sh,budget,shuffle,rng):
-    order=sorted(range(len(sh.items)),key=lambda i:sh.items[i][1]['o'][1]-sh.items[i][1]['o'][0]);out=[];cur=[];mx=0
+        return torch.from_numpy(mel),torch.tensor(fr),[x[1] for x in its],[x[2] for x in its],[x[3] for x in its],[x[4] for x in its]
+def batches(sh,budget,mode,rng):
+    its,ln=plan(sh,mode,rng);order=sorted(range(len(its)),key=lambda i:ln[i]);out=[];cur=[];mx=0
     for i in order:
-        t=sh.items[i][1]['o'][1]-sh.items[i][1]['o'][0]+160
+        t=min(3000,int(ln[i]*(1.1 if mode=='train' else 1.0))+160)
         if cur and max(mx,t)*(len(cur)+1)>budget:out.append(cur);cur=[];mx=0
-        cur.append(i);mx=max(mx,t)
+        cur.append(its[i]);mx=max(mx,t)
     if cur:out.append(cur)
-    if shuffle:rng.shuffle(out)
+    if mode=='train':rng.shuffle(out)
     return out
-def loader(sh,train,rng):
-    b=batches(sh,A['frames'],train,rng)
-    return torch.utils.data.DataLoader(DS(sh,b,train),batch_size=None,shuffle=False,num_workers=A['workers'],persistent_workers=False,prefetch_factor=4 if A['workers'] else None)
+def loader(sh,mode,rng):
+    b=batches(sh,A['frames'],mode,rng)
+    return torch.utils.data.DataLoader(DS(sh,b,mode),batch_size=None,shuffle=False,num_workers=A['workers'],persistent_workers=False,prefetch_factor=4 if A['workers'] else None)
 def greedy_ids(lo,n):
     ids=lo[:n].argmax(-1).tolist();o=[];prev=0
     for i in ids:
         if i!=prev and i!=0:o.append(PHONEMES[i-1])
         prev=i
     return ''.join(o)
+class Meter:
+    # uer: خطأ الوحدات (بلا عدّ التكرار) · cer: هيكل الحروف · xer: خطأ الرموز كما هي (يحسب طول المدّ والغنّة والشدّة)
+    # «الأمانة»: في الأمثلة التي صنعنا فيها خطأ، هل كتب النموذج ما قيل (faith) أم ما في المصحف (auto: صحّح من عنده)؟
+    def __init__(self):self.r=[0,0,0,0,0,0];self.np=0;self.faith=0;self.auto=0
+    def add(self,h,lab,lab0):
+        _,d,n=uer(h,lab);cd,cn=cer(h,lab);dx=xdist(h,lab);r=self.r;r[0]+=d;r[1]+=n;r[2]+=cd;r[3]+=cn;r[4]+=dx;r[5]+=len(raw(lab))
+        if lab0!=lab:
+            d0=xdist(h,lab0);self.np+=1;self.faith+=dx<d0;self.auto+=d0<dx
+    def out(self):
+        r=self.r;o={'uer':round(100*r[0]/max(1,r[1]),3),'cer':round(100*r[2]/max(1,r[3]),3),'xer':round(100*r[4]/max(1,r[5]),3),'units':r[1]}
+        if self.np:o.update(faith=round(100*self.faith/self.np,1),auto=round(100*self.auto/self.np,1),n=self.np)
+        return o
 @torch.no_grad()
-def evaluate(model,sh,dev):
-    model.eval();R=collections.defaultdict(lambda:[0,0,0,0]);rng=random.Random(0)
-    for mel,fr,ids,labs,roles in loader(sh,False,rng):
+def evaluate(model,sh,dev,mode='single'):
+    model.eval();M=Meter();rng=random.Random(0)
+    for mel,fr,ids,labs,roles,labs0 in loader(sh,mode,rng):
         mel=mel.to(dev);fr=fr.to(dev)
         with torch.autocast('cuda',dtype=torch.float16,enabled=dev=='cuda'):
             lo=model(mel,frames=fr,riwaya=torch.zeros(len(fr),dtype=torch.long,device=dev))['phonemes']
         lo=lo.float().cpu();nf=((fr+1)//2).cpu().tolist()
-        for q in range(len(labs)):
-            h=greedy_ids(lo[q],nf[q]);_,d,n=uer(h,labs[q]);cd,cn=cer(h,labs[q]);r=R[roles[q]];r[0]+=d;r[1]+=n;r[2]+=cd;r[3]+=cn
-    return {k:{'uer':round(100*v[0]/max(1,v[1]),3),'cer':round(100*v[2]/max(1,v[3]),3),'units':v[1]} for k,v in R.items()}
+        for q in range(len(labs)):M.add(greedy_ids(lo[q],nf[q]),labs[q],labs0[q])
+    return M.out()
+def evalall(model,va,dev):
+    ev={}
+    for k,v in va.items():
+        ev[k]=evaluate(model,v,dev,'single')
+        if any(x>=0 for x in v.nxt):ev[k+'+J']=evaluate(model,v,dev,'join')
+        if any(c.get('tk') for _,c in v.items):ev[k+'+P']=evaluate(model,v,dev,'pert')
+    return ev
+def brief(ev):
+    o=[]
+    for k,x in ev.items():
+        t=f"{k} x{x['xer']:.2f} c{x['cer']:.2f}"
+        if 'faith' in x:t+=f" أمانة{x['faith']:.0f}/تصحيح{x['auto']:.0f}"
+        o.append(t)
+    return ' | '.join(o)
+def score(ev):
+    v=[x['cer']+x['xer'] for x in ev.values() if x['units']];return sum(v)/max(1,len(v))
 def main():
     torch.manual_seed(A['seed']);rng=random.Random(A['seed']);dev='cuda' if torch.cuda.is_available() else 'cpu'
     if A['threads']:torch.set_num_threads(A['threads'])
     tr=Shards('train');va={k:Shards(k) for k in ('valhadr','valslow','valstyle')};va={k:v for k,v in va.items() if v.items}
-    hrs=sum(c['dur'] for _,c in tr.items)/3600;print(f'train clips {len(tr.items)} = {hrs:.1f} h | val',{k:len(v.items) for k,v in va.items()},'| args',A,flush=True)
+    hrs=sum(c['dur'] for _,c in tr.items)/3600;adj=sum(1 for x in tr.nxt if x>=0);tkn=sum(1 for _,c in tr.items if c.get('tk'))
+    print(f'train clips {len(tr.items)} = {hrs:.1f} h · متتالية {adj} · بمواضع رموز {tkn} | val',{k:len(v.items) for k,v in va.items()},'| args',A,flush=True)
     model=build(os.environ.get('MU_W',HERE+'/base/model.safetensors')).to(dev)
     for n,p in model.named_parameters():p.requires_grad=n.startswith('enc.') or n.startswith('heads.phonemes')
     opt=torch.optim.AdamW([{'params':[p for n,p in model.named_parameters() if n.startswith('enc.')],'lr':A['lr_enc']},{'params':list(model.heads['phonemes'].parameters()),'lr':A['lr_head']}],weight_decay=A['wd'])
-    nb=len(batches(tr,A['frames'],False,rng));total=A['max_steps'] or nb*A['epochs'];base=[g['lr'] for g in opt.param_groups]
+    nb=len(batches(tr,A['frames'],'train',random.Random(1)));total=A['max_steps'] or nb*A['epochs'];base=[g['lr'] for g in opt.param_groups]
     def lr_at(s):return (s+1)/A['warm'] if s<A['warm'] else 0.1+0.9*0.5*(1+math.cos(math.pi*min(1.0,(s-A['warm'])/max(1,total-A['warm']))))
     scaler=torch.amp.GradScaler('cuda',enabled=dev=='cuda');log=open(RUN+'/train_log.jsonl','a')
-    def score(ev):return sum(v['cer']*2+v['uer'] for v in ev.values())/max(1,len(ev))
-    ev0={k:evaluate(model,v,dev) for k,v in va.items()};ev0f={k:list(v.values())[0] if len(v)==1 else v for k,v in ev0.items()}
-    print('قبل التدريب:',json.dumps(ev0,ensure_ascii=False),flush=True);log.write(json.dumps({'epoch':0,'val':ev0})+'\n');log.flush()
-    flat=lambda ev:{k+'/'+r:x for k,v in ev.items() for r,x in v.items()}
-    best=score(flat(ev0));save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'));step=0;t0=time.time();stop=False
+    ev0=evalall(model,va,dev)
+    print('قبل التدريب:',brief(ev0),flush=True);log.write(json.dumps({'epoch':0,'val':ev0},ensure_ascii=False)+'\n');log.flush()
+    best=score(ev0);save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'),ensure_ascii=False);step=0;t0=time.time();stop=False
     for ep in range(1,A['epochs']+1):
         model.train();ls=0;ln=0
-        for mel,fr,ids,labs,roles in loader(tr,True,rng):
+        for mel,fr,ids,labs,roles,_ in loader(tr,'train',rng):
             mel=mel.to(dev,non_blocking=True);fr=fr.to(dev)
             for g,b in zip(opt.param_groups,base):g['lr']=b*lr_at(step)
             with torch.autocast('cuda',dtype=torch.float16,enabled=dev=='cuda'):
@@ -137,11 +324,11 @@ def main():
             if step%100==0:print(f'  ep {ep} step {step}/{total} loss {ls/ln:.4f} lr {opt.param_groups[0]["lr"]:.2e} {time.time()-t0:.0f}s',flush=True)
             if A['max_steps'] and step>=A['max_steps']:break
             if A['max_min'] and time.time()-t0>A['max_min']*60:stop=True;print('  انتهى الوقت المحدد للتدريب',flush=True);break
-        ev={k:evaluate(model,v,dev) for k,v in va.items()};sc=score(flat(ev))
-        print(f'بعد الدورة {ep}: loss {ls/max(1,ln):.4f} |',json.dumps(ev,ensure_ascii=False),f'| score {sc:.3f} (best {best:.3f}) | {time.time()-t0:.0f}s',flush=True)
-        log.write(json.dumps({'epoch':ep,'loss':ls/max(1,ln),'val':ev,'score':sc})+'\n');log.flush()
+        ev=evalall(model,va,dev);sc=score(ev)
+        print(f'بعد الدورة {ep}: loss {ls/max(1,ln):.4f} |',brief(ev),f'| score {sc:.3f} (best {best:.3f}) | {time.time()-t0:.0f}s',flush=True)
+        log.write(json.dumps({'epoch':ep,'loss':ls/max(1,ln),'val':ev,'score':sc},ensure_ascii=False)+'\n');log.flush()
         save_file(model.state_dict(),RUN+f'/ep{ep}.safetensors')
-        if sc<best:best=sc;save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':ep,'val':ev},open(RUN+'/best.json','w'))
+        if sc<best:best=sc;save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':ep,'val':ev},open(RUN+'/best.json','w'),ensure_ascii=False)
         if (A['max_steps'] and step>=A['max_steps']) or stop:break
     print('DONE best',best,flush=True)
 if __name__=='__main__':main()

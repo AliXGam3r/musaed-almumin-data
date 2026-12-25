@@ -26,25 +26,40 @@ def greedy(lo):
         if i!=prev and i!=0:o.append(PHONEMES[i-1])
         prev=i
     return ''.join(o)
-def eval_onnx(path,sets,limit=400):
-    # نفس مقاطع التحقق، مقطعاً مقطعاً كما يعمل التطبيق (بلا دفعات)
+def eval_onnx(path,sets,limit=300):
+    # نفس مقاطع التحقق، مثالاً مثالاً كما يعمل التطبيق (بلا دفعات): مفردة، ومضمومة متصلة (+J)، وبأخطاء طول مصنوعة (+P)
     import onnxruntime as ort
-    from train import Shards,make
+    from train import Shards,make,plan,Meter
     so=ort.SessionOptions();so.intra_op_num_threads=4;S=ort.InferenceSession(path,so,providers=['CPUExecutionProvider']);out={}
     for name in sets:
         sh=Shards(name)
         if not sh.items:continue
-        idx=list(range(len(sh.items)));random.Random(1).shuffle(idx);idx=idx[:limit];R=[0,0,0,0];rng=random.Random(0);t0=time.time();sec=0
-        for i in idx:
-            m,ids,lab,role=make(sh,i,False,rng);lo=S.run(None,{'mel':m[None],'riwaya':np.zeros(1,np.int64)})[0][0];h=greedy(lo)
-            _,d,n=uer(h,lab);cd,cn=cer(h,lab);R[0]+=d;R[1]+=n;R[2]+=cd;R[3]+=cn;sec+=m.shape[1]/100
-        out[name]={'uer':round(100*R[0]/max(1,R[1]),3),'cer':round(100*R[2]/max(1,R[3]),3),'clips':len(idx),'rtf':round((time.time()-t0)/max(1,sec),4)}
+        for mode,suf in (('single',''),('join','+J'),('pert','+P')):
+            if mode=='pert' and not any(c.get('tk') for _,c in sh.items):continue
+            its,_=plan(sh,mode,random.Random(0))
+            if not its:continue
+            random.Random(1).shuffle(its);its=its[:limit if mode!='join' else max(40,limit//3)];M=Meter();t0=time.time();sec=0
+            for it in its:
+                m,ids,lab,role,lab0=make(sh,it,mode,random.Random(it[0]*13+5));lo=S.run(None,{'mel':m[None],'riwaya':np.zeros(1,np.int64)})[0][0]
+                M.add(greedy(lo),lab,lab0);sec+=m.shape[1]/100
+            o=M.out();o['clips']=len(its);o['rtf']=round((time.time()-t0)/max(1,sec),4);out[name+suf]=o
     return out
 if __name__=='__main__':
-    run=sys.argv[1];tag=sys.argv[2];outd=sys.argv[3];os.makedirs(outd,exist_ok=True)
+    run=sys.argv[1];tag=sys.argv[2];outd=sys.argv[3];os.makedirs(outd,exist_ok=True);LIMN=int(os.environ.get('MU_EVAL_LIMIT','120'))
     fp=f'{run}/{tag}-fp32.onnx';i8=f'{outd}/{tag}-int8.onnx';info=export(f'{run}/best.safetensors',fp,i8)
-    sets=('valhadr','valslow','valstyle');info['fp32']=eval_onnx(fp,sets)
-    if os.path.exists(i8):info['int8']=eval_onnx(i8,sets)
-    try:info['base_int8']=eval_onnx(HERE+'/base/model-int8.onnx',sets) if os.path.exists(HERE+'/base/model-int8.onnx') else None
+    sets=('valhadr','valslow','valstyle')
+    if os.environ.get('MU_EVAL_FP32')=='1':info['fp32']=eval_onnx(fp,sets,LIMN)
+    if os.path.exists(i8):info['int8']=eval_onnx(i8,sets,LIMN)
+    # قياس النموذج الأساس على البيانات نفسها مرة واحدة (يُحفظ)
+    bc='/tmp/base_eval_%s_%d.json'%(os.path.basename(os.environ.get('MU_OUT','data').rstrip('/')),LIMN)
+    try:
+        if os.path.exists(bc):info['base_int8']=json.load(open(bc))
+        elif os.path.exists(HERE+'/base/model-int8.onnx'):info['base_int8']=eval_onnx(HERE+'/base/model-int8.onnx',sets,LIMN);json.dump(info['base_int8'],open(bc,'w'))
     except Exception as e:info['base_int8']=repr(e)[:200]
-    info['best']=json.load(open(f'{run}/best.json'));json.dump(info,open(f'{outd}/{tag}-report.json','w'),ensure_ascii=False,indent=1);print(json.dumps(info,ensure_ascii=False)[:3000])
+    info['best']=json.load(open(f'{run}/best.json'));json.dump(info,open(f'{outd}/{tag}-report.json','w'),ensure_ascii=False,indent=1)
+    def brief(ev):
+        return ' | '.join(f"{k} x{x['xer']:.2f} c{x['cer']:.2f}"+(f" أمانة{x['faith']:.0f}/تصحيح{x['auto']:.0f}" if 'faith' in x else '') for k,x in ev.items())
+    print('حجم int8:',info.get('int8_bytes'),'· عمليات:',info.get('int8_ops'),info.get('int8_error',''))
+    for k in ('fp32','int8','base_int8'):
+        if isinstance(info.get(k),dict):print(k+':',brief(info[k]))
+    print('أفضل دورة:',info['best'].get('epoch'))
