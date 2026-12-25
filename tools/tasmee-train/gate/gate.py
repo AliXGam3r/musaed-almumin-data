@@ -12,7 +12,7 @@ if what in('model','all'):
         k=f'{rid}/{s}/{tp}'
         if k in res.get('model',{}):continue
         t0=time.time();r,ex,_=b1.run(rid,s,tp);res.setdefault('model',{})[k]=r;json.dump(res,open(OUT,'w'),ensure_ascii=False)
-        print(f"{r['name'][:16]:16} {r['style']:5} س{s} x{tp} {r['wpm']:4}ك/د | حروف {r['cons_err%']:5}% (بدل {r['C_sub']} حذف {r['C_del']} زيادة {r['C_ins']}) | حركات {r['vowel_err%']:5}% | مدّ فائت {r['madd_miss%']:5}% | كلمات فيها خطأ حرف {r['words_any_cons_err%']:5}% | {time.time()-t0:.0f}ث",flush=True)
+        print(f"{r['name'][:16]:16} {r['style']:5} س{s} x{tp} {r['wpm']:4}ك/د | حروف {r['cons_err%']:5}% (بدل {r['C_sub']} حذف {r['C_del']} زيادة {r['C_ins']}) | حركات {r['vowel_err%']:5}% | مدّ فائت {r['madd_miss%']:5}% | قصر مدّ {r['madd_short%']:4}% غنّة ناقصة {r['ghunna_short%']:4}% شدّة ساقطة {r['shadda_miss%']:4}% زائدة {r['shadda_extra%']:4}% | {time.time()-t0:.0f}ث",flush=True)
 if what in('qdat','all') and 'qdat' not in res:
     import numpy as np,pyarrow.parquet as pq,soundfile as sf
     rows=[];n=0;t0=time.time()
