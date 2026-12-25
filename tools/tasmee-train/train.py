@@ -14,7 +14,7 @@ def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
 A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
-       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45)
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
@@ -222,6 +222,13 @@ def make(sh,item,mode,rng):
             al=rng.uniform(0.88,1.12);bb=np.arange(80,dtype=np.float32);b0=0.8*79*min(al,1.0)/al
             src=np.where(bb<=b0,bb*al,b0*al+(bb-b0)*(79-b0*al)/(79-b0));i0=np.clip(np.floor(src).astype(np.int64),0,78);fq=(src-i0).astype(np.float32)[:,None]
             m=(m[i0]*(1-fq)+m[i0+1]*fq).astype(np.float32)
+        if rng.random()<A['p_eq']:
+            # لون الصوت والمايك: صوت المستخدم العادي (ومايك الجوال القريب) أغلظ وأضعف في الوسط من تسجيلات القرّاء. قِسنا تسجيل مستخدم حقيقي:
+            # +15..20 dB تحت 300 هرتز و−5..−11 dB بين 1.2 و3.3 كيلوهرتز عن متوسط أصوات التدريب. ميل عام + تضخيم للجهير + نتوء/حفرة ناعمة.
+            bb=np.arange(80,dtype=np.float32);cv=rng.uniform(-0.30,0.10)*(bb-30)
+            if rng.random()<0.6:cv=cv+rng.uniform(0,14)*np.clip((12-bb)/8,0,1)
+            cv=cv+rng.gauss(0,3.5)*np.exp(-0.5*((bb-rng.uniform(15,65))/rng.uniform(5,12))**2)
+            m=(m+(np.clip(cv,-18,22)/10)[:,None]).astype(np.float32)
         if rng.random()<A['p_rev']:
             # صدى الغرفة/المسجد: ذيل طاقة يتلاشى بعد كل صوت (كثير من التسجيلات والمستخدمين في أماكن فيها صدى)
             rt=rng.uniform(0.25,1.3);al=10**(-0.06/rt);g=rng.uniform(0.15,1.2);P=np.power(10.0,m);tail=np.empty_like(P);r=np.zeros(80,np.float32)
