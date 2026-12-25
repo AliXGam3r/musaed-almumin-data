@@ -1,0 +1,97 @@
+# بيانات «الأصوات العادية» لتدريب التسميع: مقاطع Common Voice العربية (CC0) التي نصّها آيات — ناس عاديون يقرؤون بميكروفوناتهم.
+# كل ملف من المصدر يُجهَّز على جهاز (prep_cv.py)، ثم تُنشر النتيجة على مخزننا تحت d/train/data/<tag>/ بنفس صيغة بيانات القرّاء.
+name: tasmee-cvq
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: 'اسم مجموعة البيانات على مخزننا', default: 'v4o1'}
+      aligner: {description: 'رابط أوزان نموذج المحاذاة (safetensors)', default: 'https://musaed-audio.fra1.digitaloceanspaces.com/d/train/out/g8r1/g8r1.safetensors'}
+      jobs: {description: 'الملفات: split:index:prefix (JSON)', default: '["train:0:train","train:1:train","train:2:train","train:3:train","train:4:train","train:5:train","train:6:train","train:7:train","validation:0:train","validation:1:train","validation:2:train","validation:3:train","validation:4:train","validation:5:train","validation:6:train","validation:7:train","test:0:valord","test:1:valord"]'}
+      publish: {description: 'yes للنشر على مخزننا', default: 'yes'}
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(inputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            train
+            tools/tasmee-train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers safetensors numpy quran-transcript==0.7.1 edlib faster-whisper pyarrow
+      - name: prep
+        env:
+          MU_W: ${{ github.workspace }}/train/base-tajweed-v2.safetensors
+          JOB: ${{ matrix.job }}
+          ALIGNER: ${{ inputs.aligner }}
+        run: |
+          set -e
+          case "$JOB" in *[!a-z0-9:]*) echo "bad job"; exit 1;; esac
+          if [ -n "$ALIGNER" ]; then curl -sSf --retry 3 -o /tmp/aligner.safetensors "$ALIGNER"; export MU_W=/tmp/aligner.safetensors; fi
+          SPLIT=$(echo "$JOB" | cut -d: -f1); IDX=$(echo "$JOB" | cut -d: -f2); PRE=$(echo "$JOB" | cut -d: -f3)
+          mkdir -p data
+          MU_OUT=$PWD/data python -u tools/tasmee-train/prep_cv.py "$SPLIT" "$IDX" "$PRE"
+          ls -la data; du -sh data
+      - name: artifact name
+        id: nm
+        env:
+          JOB: ${{ matrix.job }}
+        run: echo "n=$(echo "$JOB" | tr ':' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cvq-${{ steps.nm.outputs.n }}
+          path: data/
+          retention-days: 3
+          compression-level: 1
+          if-no-files-found: ignore
+  publish:
+    needs: prep
+    if: always() && inputs.publish == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cvq-*
+          path: data
+          merge-multiple: true
+      - name: publish
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -e
+          case "$TAG" in *[!A-Za-z0-9._-]*|'') echo "bad tag"; exit 1;; esac
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          python3 - <<'PY'
+          import os,json
+          d='data';tot=0;n=0;spk=set();rej=0
+          for f in sorted(os.listdir(d)):
+              if f.endswith('.json') and f!='index.json':
+                  D=json.load(open(d+'/'+f,encoding='utf8'));c=D['clips'];tot+=sum(x['dur'] for x in c);n+=len(c);rej+=len(D.get('rej',[]));spk|=set(x['rid'] for x in c)
+                  print(f, len(c), 'clips', round(sum(x['dur'] for x in c)/3600,2), 'h')
+          print('TOTAL clips',n,'hours',round(tot/3600,2),'speakers',len(spk),'rejected',rej)
+          json.dump({f:os.path.getsize(d+'/'+f) for f in sorted(os.listdir(d)) if f!='index.json'},open(d+'/index.json','w'))
+          PY
+          ls data | wc -l; du -sh data
+          aws s3 sync data/ "s3://$B/d/train/data/$TAG/" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "published d/train/data/$TAG/"
