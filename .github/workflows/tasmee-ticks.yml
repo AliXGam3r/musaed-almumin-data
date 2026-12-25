@@ -1,0 +1,99 @@
+# «نبضات السمع» لقبول النموذج داخل التطبيق: نشغّل النموذج على تلاوات الاختبار كما يسمعها التطبيق (نافذة 6 ث كل 160 مث)
+# على عدة أجهزة بالتوازي، ونحفظ الناتج في d/train/ticks/<tag>/ . بعدها يُشغَّل متابِع التطبيق عليها محلياً في دقائق بدل ساعتين.
+#   what=plant : زرع أخطاء التجويد في تلاوات الاختبار بالنموذج الأساس (مرة واحدة) → d/train/tests/tj1/
+name: tasmee-ticks
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: 'وسم النموذج: base أو اسم مجلده في d/train/out', required: true}
+      onnx: {description: 'رابط ملف النموذج int8 (اختياري؛ الافتراضي d/train/out/<tag>/<tag>-int8.onnx)', default: ''}
+      what: {description: 'ticks أو plant', default: 'ticks'}
+jobs:
+  ticks:
+    if: inputs.what == 'ticks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        g: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train/gate
+            tim
+            train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q numpy onnxruntime faster-whisper edlib awscli
+      - name: model
+        env:
+          TAG: ${{ inputs.tag }}
+          URL_IN: ${{ inputs.onnx }}
+        run: |
+          case "$TAG" in *[!A-Za-z0-9._-]*|'') echo "وسم غير صالح"; exit 1;; esac
+          if [ "$TAG" = base ]; then cp train/base-tajweed-v2-int8.onnx /tmp/m.onnx
+          else U="$URL_IN"; [ -n "$U" ] || U="https://musaed-audio.fra1.digitaloceanspaces.com/d/train/out/$TAG/$TAG-int8.onnx"; curl -sSfL --retry 3 -o /tmp/m.onnx "$U"; fi
+          ls -la /tmp/m.onnx; sha256sum /tmp/m.onnx
+      - name: ticks
+        env:
+          G: ${{ matrix.g }}
+        run: |
+          H=$PWD/tools/tasmee-train/gate; ln -sfn $PWD/tim $H/tim; mkdir -p out
+          export MU_GATE_HOME=$H MU_ONNX=/tmp/m.onnx MU_THR=2
+          python3 -c "import json,os;G=json.load(open('$H/ticks_plan.json'))['groups'];i=int(os.environ['G']);print('\n'.join(G[i] if i<len(G) else []))" > specs.txt
+          cat specs.txt
+          if grep -qx 'vs' specs.txt; then python3 -u $H/vs_gen.py out/vs_snips.json | tail -3; fi
+          (grep -vx 'vs' specs.txt || true) | xargs -r -P 2 -n 1 python3 -u $H/ticks.py out
+          sha256sum /tmp/m.onnx | cut -d' ' -f1 > out/model-$G.sha256
+          ls -la out
+      - name: upload to our storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          TAG: ${{ inputs.tag }}
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 cp out/ "s3://$B/d/train/ticks/$TAG/" --recursive --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "uploaded to d/train/ticks/$TAG/"
+  plant:
+    if: inputs.what == 'plant'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train/gate
+            tim
+            train
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q numpy onnxruntime faster-whisper edlib awscli
+      - name: plant tajweed errors with the base model
+        run: |
+          H=$PWD/tools/tasmee-train/gate; ln -sfn $PWD/tim $H/tim; mkdir -p out
+          export MU_GATE_HOME=$H MU_ONNX=$PWD/train/base-tajweed-v2-int8.onnx MU_TJ_BASE=1 MU_TJ_OUT=$PWD/out/ MU_THR=4
+          python3 -u $H/tj_plant.py $(python3 -c "import json;print(' '.join(json.load(open('$H/ticks_plan.json'))['tj']))")
+          ls -la out
+      - name: upload to our storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 cp out/ "s3://$B/d/train/tests/tj1/" --recursive --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "uploaded to d/train/tests/tj1/"
