@@ -2,7 +2,7 @@
 # (الجزء الثقيل: تشغيل النموذج) وتُحفظ على خادمنا؛ ثم يُشغَّل متابِع التطبيق عليها محلياً في ثوانٍ.
 #   MU_GATE_HOME=<هذا المجلد> MU_ONNX=<النموذج> python ticks.py <outdir> <spec>
 #   spec:  p:<rid>:<s1+s2>:<tempo>  تلاوة صحيحة   |   e:<rid>:<s>  أخطاء كلمات مزروعة   |   t:<rid>:<s>  أخطاء تجويد مزروعة (الصوت المزروع من خادمنا)
-import sys,os,json,gzip,io,random,urllib.request,numpy as np
+import sys,os,json,gzip,io,time,random,urllib.request,numpy as np
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 SR=16000;TJ=os.environ.get('MU_TJ','https://musaed-audio.fra1.digitaloceanspaces.com/d/train/tests/tj1/')
@@ -51,14 +51,20 @@ def stream(spec):
         r=plant_err(rid,s);assert r is not None,'timing mismatch '+spec
         return r[0],{'plan':r[1],'nw':r[2]}
     if kind=='t':
-        get=lambda u:urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=120).read()
+        def get(u):
+            # الصوت المزروع يُرفع بمهمة «plant»؛ إن لم يكتمل رفعه بعد ننتظر (حتى ربع ساعة)
+            for k in range(45):
+                try:return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=120).read()
+                except Exception:
+                    if k==44:raise
+                    time.sleep(20)
         x=np.load(io.BytesIO(get(f'{TJ}{rid}_{s}.npz')))['x'].astype(np.float32)/32767;j=json.loads(get(f'{TJ}{rid}_{s}.json'))
         return x,{'plan':j['plan'],'nw':j.get('nw')}
     raise SystemExit('spec? '+spec)
 if __name__=='__main__':
     out=sys.argv[1];os.makedirs(out,exist_ok=True)
     for spec in sys.argv[2:]:
-        import time;t0=time.time();x,extra=stream(spec);tk=list(ticks(x))
+        t0=time.time();x,extra=stream(spec);tk=list(ticks(x))
         d={'spec':spec,'key':key(spec),'sec':round(len(x)/SR,2),'n':len(tk),'model':os.path.basename(os.environ.get('MU_ONNX','base')),'ort':ort.__version__,'extra':extra,'ticks':tk}
         with gzip.open(f'{out}/{key(spec)}.json.gz','wt',encoding='utf8') as f:json.dump(d,f,ensure_ascii=False,separators=(',',':'))
         print(f"{spec} | {d['sec']} ث · {len(tk)} نبضة · {time.time()-t0:.0f} ث حساب",flush=True)
