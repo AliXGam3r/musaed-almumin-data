@@ -135,14 +135,27 @@ def donor(sh,idx,rng):
         if cut2[i+1]-cut2[i]<8:continue
         return sh.mel(k,(o[0]+cut2[i],o[0]+cut2[i+1])),pw2[i]
     return None
+def tok_cut(m,pw,tk,rng,head,tail):
+    # قصّ عند حدود الرموز (وسط الكلمة): نافذة السماع المتحركة في التطبيق تبدأ وتنتهي في أي لحظة، لا عند حدود الكلمات
+    f=tk['f'];w=tk['w'];p=tk['p'];ok=[k for k in range(len(f)) if f[k]>=0]
+    if len(ok)<12:return m,pw
+    pw=list(pw);h=len(ok)//2;ak=rng.choice(ok[2:h]) if (head and rng.random()<A['p_crop']) else None;bk=rng.choice(ok[h+1:-1]) if (tail and rng.random()<A['p_crop']) else None
+    m0,pw0=m,list(pw)
+    if bk is not None:
+        wi=w[bk];pw=pw[:wi]+[pw[wi][:p[bk]]];m=m[:,:2*f[bk]]
+    if ak is not None:
+        wi=w[ak];pw=[pw[wi][p[ak]:]]+pw[wi+1:];m=m[:,max(0,2*f[ak]-4):]
+    if m.shape[1]<80 or len(''.join(pw))<6:return m0,pw0
+    return m,pw
 def part(sh,idx,train,rng,head,tail):
     k,c=sh.items[idx];m=sh.mel(k,c['o']);pw=list(c['pw']);wb=c['wb'];n=len(pw);T=m.shape[1]
     if not train or n<2 or not all(b[0]>=0 for b in wb) or ''.join(pw)!=c['lab']:return m,pw
     cut=word_cuts(wb,T)
     if any(cut[i]>cut[i+1] for i in range(n)):return m,pw
     u=rng.random()
+    edited=False
     if c.get('tk') and u<A['p_len']:
-        m,pw,cut,_=perturb(m,pw,cut,c['tk'],rng)
+        m,pw,cut,done=perturb(m,pw,cut,c['tk'],rng);edited=bool(done)
     elif u<A['p_len']+A['p_splice'] and n>=4:
         okv=[bool(x) and x[-1] in VOW for x in pw];op=rng.choice(['del','rep','swap','sub']);cand=[i for i in range(1,n-1) if okv[i-1] and okv[i]]
         if op=='swap':cand=[i for i in cand if i+1<n-1 and okv[i+1]]
@@ -157,6 +170,8 @@ def part(sh,idx,train,rng,head,tail):
                 else:ok=False
             if ok:cut=None
     # قصّ أول المثال وآخره عند حدود الكلمات (كما تبدأ نافذة السماع وتنتهي وسط الكلام)
+    if cut is not None and c.get('tk') and not edited and (head or tail) and rng.random()<0.5:
+        return tok_cut(m,pw,c['tk'],rng,head,tail)
     if cut is not None and len(pw)>=3:
         if head and rng.random()<A['p_crop']:
             a=rng.randrange(1,len(pw)-1)
