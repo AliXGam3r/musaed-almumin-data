@@ -1,0 +1,62 @@
+# جلب أوزان نموذج مدرَّب خارج GitHub (مثلاً على Colab ثم Google Drive) إلى خادمنا d/train/out/<name>/<name>.safetensors
+# بعد التحقق: أنه ملف أوزان سليم، بنفس مفاتيح وأشكال النموذج الأساس، وأن بصمته تطابق ما حُسب عند التدريب.
+name: tasmee-ingest
+on:
+  workflow_dispatch:
+    inputs:
+      name: {description: 'اسم النتيجة', required: true}
+      gdrive: {description: 'معرّف ملف Google Drive (ملف برابط عام)', default: ''}
+      url: {description: 'أو رابط مباشر عام للملف', default: ''}
+      sha256: {description: 'البصمة المتوقعة sha256', default: ''}
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            train
+      - name: fetch and verify
+        env:
+          GD: ${{ inputs.gdrive }}
+          URL_IN: ${{ inputs.url }}
+          SHA: ${{ inputs.sha256 }}
+          NAME: ${{ inputs.name }}
+        run: |
+          set -e
+          case "$NAME" in *[!A-Za-z0-9._-]*|'') echo "اسم غير صالح"; exit 1;; esac
+          case "$GD" in *[!A-Za-z0-9_-]*) echo "معرّف غير صالح"; exit 1;; esac
+          if [ -n "$GD" ]; then URL="https://drive.usercontent.google.com/download?id=$GD&export=download&confirm=t"; else URL="$URL_IN"; fi
+          [ -n "$URL" ] || { echo "لا رابط"; exit 1; }
+          curl -sSfL --retry 3 --retry-delay 5 -o /tmp/w.safetensors "$URL"
+          ls -la /tmp/w.safetensors
+          python3 - <<'PY'
+          import json,struct,hashlib,os
+          def head(p):
+              with open(p,'rb') as f:
+                  L=struct.unpack('<Q',f.read(8))[0];assert 0<L<50_000_000,'ليس ملف أوزان (safetensors)';h=json.loads(f.read(L))
+              return {k:(v['dtype'],tuple(v['shape'])) for k,v in h.items() if k!='__metadata__'}
+          p='/tmp/w.safetensors';n=os.path.getsize(p);assert n>50_000_000,f'الملف صغير ({n}) — غالباً صفحة لا ملف'
+          a=head(p);b=head('train/base-tajweed-v2.safetensors')
+          assert a==b,'مفاتيح أو أشكال الأوزان تختلف عن الأساس: '+str(sorted(set(a)^set(b))[:5])
+          h=hashlib.sha256()
+          with open(p,'rb') as f:
+              for c in iter(lambda:f.read(1<<20),b''):h.update(c)
+          sha=h.hexdigest();exp=os.environ.get('SHA','').strip().lower();print('bytes',n,'tensors',len(a),'sha256',sha)
+          assert not exp or exp==sha,'البصمة لا تطابق المتوقعة'
+          open('/tmp/info.json','w').write(json.dumps({'bytes':n,'tensors':len(a),'sha256':sha,'verified':bool(exp)}))
+          PY
+      - name: upload to our storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          NAME: ${{ inputs.name }}
+        run: |
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          aws s3 cp /tmp/w.safetensors "s3://$B/d/train/out/$NAME/$NAME.safetensors" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          aws s3 cp /tmp/info.json "s3://$B/d/train/out/$NAME/$NAME-ingest.json" --acl public-read --cache-control "no-cache" --content-type application/json --only-show-errors --endpoint-url "$EP"
+          echo "uploaded to d/train/out/$NAME/$NAME.safetensors"
