@@ -42,7 +42,8 @@ class Shards:
         if k not in self._mm:self._mm[k]=np.load(self.M[k],mmap_mode='r')
         return np.array(self._mm[k][:,o[0]:o[1]],dtype=np.float32)
 def tempo_range(role):
-    return {'hadr':(0.5,0.92,1.12),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}[role]
+    # xhadr: حدر شديد (≈190 كلمة/د) نبطّئه أحياناً ليملأ ما بين 110 و170
+    return {'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}.get(role,(0.5,0.95,1.3))
 def normalize(r):
     r=np.maximum(r,r.max()-8.0);return (r+4.0)/4.0
 def interp(seg,n):
@@ -314,7 +315,7 @@ def score(ev):
 def main():
     torch.manual_seed(A['seed']);rng=random.Random(A['seed']);dev='cuda' if torch.cuda.is_available() else 'cpu'
     if A['threads']:torch.set_num_threads(A['threads'])
-    tr=Shards('train');va={k:Shards(k) for k in ('valhadr','valslow','valstyle')};va={k:v for k,v in va.items() if v.items}
+    tr=Shards('train');va={k:Shards(k) for k in sorted({os.path.basename(f).split('_')[0] for f in glob.glob(DATA+'/val*_*.json')})};va={k:v for k,v in va.items() if v.items}
     hrs=sum(c['dur'] for _,c in tr.items)/3600;adj=sum(1 for x in tr.nxt if x>=0);tkn=sum(1 for _,c in tr.items if c.get('tk'))
     print(f'train clips {len(tr.items)} = {hrs:.1f} h · متتالية {adj} · بمواضع رموز {tkn} | val',{k:len(v.items) for k,v in va.items()},'| args',A,flush=True)
     model=build(os.environ.get('MU_W',HERE+'/base/model.safetensors')).to(dev)

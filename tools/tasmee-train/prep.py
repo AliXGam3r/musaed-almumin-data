@@ -2,7 +2,7 @@
 # لكل سورة: (١) نحسب ما يسمعه النموذج الحالي في كل لحظة، (٢) نحاذي نص السورة مع الصوت لنعرف متى قيلت كل كلمة،
 # (٣) نقسّم التلاوة إلى «أنفاس» بين وقفتين حقيقيتين، (٤) نكتب لكل نفَس نطقه الصحيح بقواعد حفص (وقفاً في آخره)،
 # (٥) نتحقق أن الصوت يطابق المكتوب كلمةً كلمة، ثم نحفظ بصمته الصوتية (mel) مع حدود كلماته.
-import os,sys,json,gzip,subprocess,time,collections,urllib.request,numpy as np,torch,edlib
+import os,sys,json,gzip,re,subprocess,time,collections,urllib.request,numpy as np,torch,edlib
 HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
 from common import build as build_model,PHONEMES
 from align import build as build_toks,viterbi,word_spans,tok_scores,VSET
@@ -14,23 +14,70 @@ DEV='cuda' if torch.cuda.is_available() else 'cpu'
 PHON=json.load(open(HERE+'/phon.json'));UTH=json.load(open(HERE+'/uthmani_words.json'))
 def fetch(u,tries=4):
     for k in range(tries):
-        try:return urllib.request.urlopen(u,timeout=90).read()
+        try:return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0 (musaed-almumin prep)'}),timeout=120).read()
         except Exception as e:
             if k==tries-1:raise
             time.sleep(3*(k+1))
 _REC=None
+# مراجع إضافية للتدريب والاختبار (لا تُعرض في التطبيق): تُقرأ من مصدرها مباشرة، ولكلٍّ سبب اعتماده في refs.json
+try:REFS={r['rid']:r for r in json.load(open(HERE+'/refs.json',encoding='utf8'))}
+except Exception:REFS={}
+NAYAT={}
+for _k in PHON:
+    _s=int(_k.split(':')[0]);NAYAT[_s]=NAYAT.get(_s,0)+1
 def rec(rid):
     global _REC
+    if rid in REFS:return REFS[rid]
     if _REC is None:_REC={r['id']:r for r in json.loads(fetch(BASE+'/d/recitations.v56.json'))['list']}
     return _REC[rid]
 _T={}
 def timing(rid,s):
-    if rid not in _T:_T.clear();_T[rid]=json.loads(gzip.decompress(fetch(BASE+'/d/'+rec(rid)['wt'])))['s']
-    return _T[rid][str(s)]['t']
+    # بدايات الآيات: من ملفاتنا، أو من توقيتات المصدر (mp3quran)، أو None فيُحسب آلياً من الصوت
+    r=rec(rid)
+    if 'wt' in r:
+        if rid not in _T:_T.clear();_T[rid]=json.loads(gzip.decompress(fetch(BASE+'/d/'+r['wt'])))['s']
+        return _T[rid][str(s)]['t']
+    if r.get('read'):
+        try:
+            d=json.loads(fetch(f"https://www.mp3quran.net/api/v3/ayat_timing?surah={s}&read={r['read']}"));a=sorted((e for e in d if e['ayah']>=1),key=lambda e:e['ayah'])
+            if len(a)==NAYAT[s] and all(a[i]['start_time']<a[i+1]['start_time'] for i in range(len(a)-1)):return [[e['start_time']] for e in a]
+        except Exception as e:print('timing api failed',rid,s,repr(e)[:80],flush=True)
+    return None
 def audio(rid,s):
-    raw=fetch(rec(rid)['ob']+'%03d.ogg'%s)
+    r=rec(rid);raw=fetch((r['ob']+'%03d.ogg'%s) if 'ob' in r else (r['base']+'%03d.mp3'%s))
     p=subprocess.run(['ffmpeg','-loglevel','error','-i','pipe:0','-ar','16000','-ac','1','-f','s16le','-'],input=raw,capture_output=True)
     return np.frombuffer(p.stdout,'<i2').astype(np.float32)/32768
+def auto_timing(LP,s):
+    # بلا ملف توقيت: نطابق ما سمعه النموذج مع نص السورة دفعةً دفعة (مطابقة تقريبية)، ونأخذ لحظة أول كل آية
+    ids=LP.argmax(-1);H=[];HF=[];prev=0
+    for f,i in enumerate(ids):
+        if i!=prev and i!=0:H.append(PHONEMES[i-1]);HF.append(f)
+        prev=i
+    hs=''.join(H);nay=NAYAT[s];refs=[PHON[f'{s}:{v+1}'].replace('|','') for v in range(nay)];T=[None]*nay;hpos=0;v=0;bad=0;nb=0
+    if s not in (1,9):
+        pre=PHON['1:1'].replace('|','');r=edlib.align(pre,hs[:len(pre)*3+300],mode='HW',task='locations')
+        if r['editDistance']<=0.5*len(pre) and r['locations']:hpos=r['locations'][0][1]+1
+    while v<nay:
+        b=v;L=0
+        while b<nay and L<400:L+=len(refs[b]);b+=1
+        blk=''.join(refs[v:b]);w0=max(0,hpos-60);win=hs[w0:hpos+int(L*1.7)+300]
+        if len(win)<8:break
+        r=edlib.align(blk,win,mode='HW',task='path');nb+=1
+        if not r['locations'] or r['editDistance']>0.6*L:bad+=1
+        st=r['locations'][0][0] if r['locations'] else 0;hi=w0+st;ri=0;r2h={}
+        for n,op in re.findall(r'(\d+)([=XID])',r['cigar'] or ''):
+            for _ in range(int(n)):
+                if op in '=X':r2h[ri]=hi;hi+=1;ri+=1
+                elif op=='I':r2h.setdefault(ri,hi);ri+=1      # حرف في المطلوب لا مقابل له في المسموع
+                else:hi+=1
+        off=0
+        for q in range(v,b):
+            h=r2h.get(off,hi);h=min(max(h,0),len(HF)-1);T[q]=[int(HF[h]*20)] if HF else None;off+=len(refs[q])
+        hpos=max(hpos+1,hi);v=b
+    if any(t is None for t in T) or bad>max(1,0.34*nb):return None
+    for q in range(1,nay):
+        if T[q][0]<=T[q-1][0]:T[q][0]=T[q-1][0]+40
+    return T
 from faster_whisper.feature_extractor import FeatureExtractor
 FE=FeatureExtractor(feature_size=80);WIN=np.hanning(401)[:-1].astype('float32')
 def raw_mel(a):
@@ -94,12 +141,16 @@ def tok_layout(pw):
 def process(rid,s,role,cfg):
     x=audio(rid,s);T=timing(rid,s);dur=len(x)/16000;st=collections.Counter()
     if dur<3:return [],{}
-    nay=len(T);words=[];meta=[];ids=[];aoff=[];uw=[]
+    nay=NAYAT[s];words=[];meta=[];ids=[];aoff=[];uw=[]
+    if T is not None and len(T)!=nay:T=None
     for v in range(nay):
         ws=PHON[f'{s}:{v+1}'].split('|');aoff.append(len(words));us=UTH[f'{s}:{v+1}']
         for wi,w in enumerate(ws):words.append(w);meta.append(wi==len(ws)-1);ids.append((v,wi));uw.append(us[wi])
     aoff.append(len(words));nw=len(words);vol=[any(ch in TANW for ch in u) for u in uw]
     LP=lp_long(x);NF=len(LP)
+    if T is None:
+        T=auto_timing(LP,s);st['auto_t']+=1
+        if T is None:return [],{'no_timing':1,'dur':dur}
     fr=x[:len(x)//320*320].reshape(-1,320);en=np.sqrt((fr**2).mean(1)+1e-12);db=20*np.log10(en/np.percentile(en,95))
     db=np.concatenate([db,np.full(max(0,NF+2-len(db)),-60.0)]);low=db<-10.0;quiet=db<-14.0
     # (٢) محاذاة السورة مقطعاً مقطعاً
@@ -240,7 +291,7 @@ def save(clips,name):
     rej=[{k:v for k,v in c.items() if k!='mel'} for c in clips if c.get('mel') is None]
     np.save(f'{OUT}/{name}.mel.npy',M);json.dump({'clips':meta,'rej':rej},open(f'{OUT}/{name}.json','w'),ensure_ascii=False)
 # حدود القبول: uer أقصى اختلاف بين المسموع والمكتوب · wmin أدنى درجة لكلمة (بعد استبعاد أسوأ حرف فيها) · sc متوسط درجات الحروف · gap أقل فجوة بين كلمتين نفحص عندها الوقف (×20 مللي ثانية)
-CFG={'hadr':{'uer':0.30,'wmin':-5.0,'sc':-1.2,'gap':8},'fast':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':9},
+CFG={'hadr':{'uer':0.30,'wmin':-5.0,'sc':-1.2,'gap':8},'xhadr':{'uer':0.40,'wmin':-6.0,'sc':-1.5,'gap':6},'fast':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':9},
      'slow':{'uer':0.20,'wmin':-4.0,'sc':-1.0,'gap':10},'style':{'uer':0.22,'wmin':-4.0,'sc':-1.0,'gap':10}}
 def run(plan,shard=0,nshard=1):
     t0=time.time();tot=collections.Counter();jobs=[(j,s) for j in plan for s in j['surahs']]

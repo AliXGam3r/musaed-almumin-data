@@ -71,7 +71,7 @@ def diag_join(path,name='valslow',limit=60):
 if __name__=='__main__':
     run=sys.argv[1];tag=sys.argv[2];outd=sys.argv[3];os.makedirs(outd,exist_ok=True);LIMN=int(os.environ.get('MU_EVAL_LIMIT','120'))
     fp=f'{run}/{tag}-fp32.onnx';i8=f'{outd}/{tag}-int8.onnx';info=export(f'{run}/best.safetensors',fp,i8)
-    sets=('valhadr','valslow','valstyle')
+    import glob;sets=tuple(sorted({os.path.basename(f).split('_')[0] for f in glob.glob(os.environ.get('MU_OUT',HERE+'/data')+'/val*_*.json')}))
     if os.environ.get('MU_EVAL_FP32')=='1':info['fp32']=eval_onnx(fp,sets,LIMN)
     if os.path.exists(i8):info['int8']=eval_onnx(i8,sets,LIMN)
     # قياس النموذج الأساس على البيانات نفسها مرة واحدة (يُحفظ)

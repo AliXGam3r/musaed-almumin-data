@@ -11,6 +11,8 @@ on:
       epochs: {description: 'عدد الدورات', default: '4'}
       cfgs: {description: 'الإعدادات (JSON)', default: '["a","b","c"]'}
       train: {description: 'yes للتدريب هنا بعد التجهيز', default: 'yes'}
+      planfile: {description: 'ملف الخطة داخل tools/tasmee-train', default: 'plan.json'}
+      aligner: {description: 'رابط أوزان نموذج المحاذاة (اختياري؛ الافتراضي النموذج الأساس)', default: ''}
       publish: {description: 'yes لنشر البيانات المجهّزة على مخزننا (للتدريب على جهاز فيه كرت شاشة)', default: 'no'}
 jobs:
   prep:
@@ -38,7 +40,9 @@ jobs:
         env:
           MU_W: ${{ github.workspace }}/train/base-tajweed-v2.safetensors
         run: |
-          python tools/tasmee-train/mkplan.py tools/tasmee-train/plan.json "${{ inputs.plan }}" "${{ inputs.scale }}" /tmp/plan.json
+          if [ -n "${{ inputs.aligner }}" ]; then curl -sSf -o /tmp/aligner.safetensors "${{ inputs.aligner }}"; export MU_W=/tmp/aligner.safetensors; fi
+          echo "aligner: $MU_W"
+          python tools/tasmee-train/mkplan.py "tools/tasmee-train/${{ inputs.planfile }}" "${{ inputs.plan }}" "${{ inputs.scale }}" /tmp/plan.json
           mkdir -p data
           MU_OUT=$PWD/data python -u tools/tasmee-train/prep.py /tmp/plan.json ${{ matrix.shard }} 12
           ls data | wc -l; du -sh data
