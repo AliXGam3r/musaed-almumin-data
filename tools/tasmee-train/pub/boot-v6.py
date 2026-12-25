@@ -10,7 +10,8 @@
 import os,sys,subprocess,urllib.request,tarfile,time,json,shutil,glob,hashlib
 from concurrent.futures import ThreadPoolExecutor
 E=os.environ;B='https://musaed-audio.fra1.digitaloceanspaces.com/d/train/'
-NAME=E.get('MU_NAME','g6');TAGS=E.get('MU_DATA','v4+v4x1+v4x2').split('+');V=E.get('MU_CODE','code-v5.tar.gz')
+NAME=E.get('MU_NAME','g6');TAGS=E.get('MU_DATA','v4+v4x1+v4x2').split('+');V=E.get('MU_CODE','code-v6.tar.gz')
+CB=E.get('MU_CODE_BASE','https://raw.githubusercontent.com/AliXGam3r/musaed-almumin-data/main/tools/tasmee-train/pub/')
 W='/content' if os.path.isdir('/content') else os.getcwd()
 LOG=f'{W}/{NAME}.log';PIDF=f'{W}/{NAME}.pid'
 if len(sys.argv)>1 and sys.argv[1]=='watch':
@@ -55,7 +56,10 @@ if E.get('MU_SKIP_SETUP')=='1':      # للتجربة المحلية بلا تن
 else:
     sh([sys.executable,'-m','pip','install','-q','edlib','faster-whisper','onnx','onnxruntime','pyarrow','soundfile'])
     if os.path.exists('/tmp/code5.tgz'):os.remove('/tmp/code5.tgz')
-    shutil.rmtree('/tmp/mu4',ignore_errors=True);get(B+V,'/tmp/code5.tgz');tarfile.open('/tmp/code5.tgz').extractall('/tmp');H='/tmp/mu4';os.makedirs(H+'/base',exist_ok=True)
+    shutil.rmtree('/tmp/mu4',ignore_errors=True)
+    try:get(CB+V,'/tmp/code5.tgz')
+    except Exception:get(B+V,'/tmp/code5.tgz')
+    tarfile.open('/tmp/code5.tgz').extractall('/tmp');H='/tmp/mu4';os.makedirs(H+'/base',exist_ok=True)
     get(B+'base-tajweed-v2.safetensors',H+'/base/model.safetensors');get(B+'base-tajweed-v2-int8.onnx',H+'/base/model-int8.onnx')
     D='/tmp/mu_data_'+'_'.join(TAGS);os.makedirs(D,exist_ok=True)
     for TAG in TAGS:
@@ -63,6 +67,23 @@ else:
         with ThreadPoolExecutor(8) as ex:n=sum(ex.map(lambda f:get(B+f'data/{TAG}/'+f,D+'/'+f),idx.keys()))
         bad=[f for f,s in idx.items() if os.path.getsize(D+'/'+f)!=s];P('البيانات %s: %d ملف · %.2f GB · %.0f ث · مختلف %d'%(TAG,len(idx),n/1e9,time.time()-t1,len(bad)))
         assert not bad,bad[:5]
+    if E.get('MU_MELT','1')=='1':
+        # الملف الأصلي (80 × الزمن) يوزّع المقطع الواحد على 80 موضعاً متباعداً، فإن لم تتسع ذاكرة الجهاز لكل البيانات صارت القراءة من القرص
+        # هي عنق الزجاجة (جهاز T4 في Colab: 12 GB). النسخة المرتّبة بالزمن تجعل المقطع متجاوراً فتُقرأ بسرعة. القيم نفسها تماماً.
+        import numpy as np
+        def tmaj(f):
+            t=f[:-8]+'.melT.npy';a=np.load(f,mmap_mode='r')
+            try:
+                b=np.load(t,mmap_mode='r')
+                if b.shape==(a.shape[1],a.shape[0]) and b.dtype==a.dtype:return 0
+            except Exception:pass
+            np.save(t+'.part.npy',np.ascontiguousarray(np.asarray(a).T));os.replace(t+'.part.npy',t)
+            try:fd=os.open(f,os.O_RDONLY);os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED);os.close(fd)
+            except Exception:pass
+            return 1
+        t1=time.time();fs=sorted(glob.glob(D+'/*.mel.npy'))
+        with ThreadPoolExecutor(3) as ex:nn=sum(ex.map(tmaj,fs))
+        P('ترتيب الخصائص بالزمن: %d ملف (جديد %d) · %.0f ث'%(len(fs),nn,time.time()-t1))
     TRAIN=[sys.executable,'-u',H+'/train.py']
 INIT=''
 if E.get('MU_INIT'):

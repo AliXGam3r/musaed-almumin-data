@@ -39,8 +39,13 @@ class Shards:
             if (c2['w'][0],c2['w'][1])==((a1,w1+1) if w1+1<nw else (a1+1,0)):self.nxt[i]=i+1
         self._mm={}
     def mel(self,k,o):
-        if k not in self._mm:self._mm[k]=np.load(self.M[k],mmap_mode='r')
-        return np.array(self._mm[k][:,o[0]:o[1]],dtype=np.float32)
+        # إن وُجدت نسخة «.melT.npy» (مرتّبة بالزمن: إطار بعد إطار) قرأنا منها: المقطع فيها متجاور على القرص، فتبقى القراءة سريعة
+        # حتى لو لم تتسع ذاكرة الجهاز لكل البيانات (الترتيب الأصلي يوزّع المقطع الواحد على 80 موضعاً متباعداً في الملف).
+        if k not in self._mm:
+            t=self.M[k][:-8]+'.melT.npy'
+            self._mm[k]=(np.load(t,mmap_mode='r'),1) if os.path.exists(t) else (np.load(self.M[k],mmap_mode='r'),0)
+        a,tm=self._mm[k]
+        return np.ascontiguousarray(a[o[0]:o[1]].T,dtype=np.float32) if tm else np.array(a[:,o[0]:o[1]],dtype=np.float32)
 def tempo_range(role):
     # xhadr: حدر شديد (≈190 كلمة/د) نبطّئه أحياناً ليملأ ما بين 110 و170
     return {'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6)}.get(role,(0.5,0.95,1.3))
