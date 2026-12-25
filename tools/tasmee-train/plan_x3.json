@@ -1,0 +1,202 @@
+[
+{
+"rid": "hafs-13",
+"role": "fast",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-16",
+"role": "fast",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-2",
+"role": "slow",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-11",
+"role": "slow",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-15",
+"role": "slow",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-19",
+"role": "slow",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "mq-254",
+"role": "fast",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-7",
+"role": "slow",
+"set": "train",
+"surahs": [
+18,
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-17",
+"role": "fast",
+"set": "train",
+"surahs": [
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-9",
+"role": "slow",
+"set": "train",
+"surahs": [
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-23",
+"role": "slow",
+"set": "train",
+"surahs": [
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-24",
+"role": "slow",
+"set": "train",
+"surahs": [
+36,
+67,
+78
+]
+},
+{
+"rid": "hafs-22",
+"role": "fast",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "hafs-5",
+"role": "slow",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "hafs-25",
+"role": "slow",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "hafs-29",
+"role": "slow",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "mq-340",
+"role": "fast",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "mq-226",
+"role": "fast",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "mq-41",
+"role": "slow",
+"set": "train",
+"surahs": [
+67,
+78
+]
+},
+{
+"rid": "hafs-31",
+"role": "slow",
+"set": "train",
+"surahs": [
+67,
+78
+]
+}
+]
