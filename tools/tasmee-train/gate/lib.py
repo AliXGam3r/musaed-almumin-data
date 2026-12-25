@@ -7,6 +7,10 @@ so=ort.SessionOptions();so.intra_op_num_threads=2
 sess=ort.InferenceSession(os.environ.get('MU_ONNX',MD+'/onnx/model-int8.onnx'),so,providers=['CPUExecutionProvider'])  # MU_ONNX: نموذج بديل للمقارنة
 fe=FeatureExtractor(feature_size=80)
 REC={r['id']:r for r in json.load(open(DATA+'/recitations.v56.json'))['list']}
+# مراجع إضافية للاختبار والتدريب (تُقرأ من مصدرها مباشرة)
+try:
+    for _r in json.load(open((GH or '/home/claude/tasmee/train')+'/refs.json',encoding='utf8')):REC[_r['rid']]=_r
+except Exception:pass
 PHON=json.load(open((GH+'/phon.json') if GH else '/home/claude/app/www/data/phon.json'))
 SKV='َُِ';SKX='ڇؙ۪ۜـ';SKM={'ۦ':'ي','ۥ':'و','ں':'ن','۾':'م','ٲ':'ا'};LONGV='اۦۥ'
 def logprobs(audio,lead=0.4,riw=0):
@@ -20,7 +24,7 @@ def greedy(lp,lead=0.4):
         prev=i
     return out
 def audio(rid,s,tempo=1.0,src=None):
-    u=src or (REC[rid]['ob']+'%03d.ogg'%s)
+    u=src or ((REC[rid]['ob']+'%03d.ogg'%s) if 'ob' in REC[rid] else (REC[rid]['base']+'%03d.mp3'%s))
     af=[] if tempo==1.0 else ['-af','atempo=%.3f'%tempo]
     p=subprocess.run(['ffmpeg','-loglevel','error','-i',u]+af+['-ar','16000','-ac','1','-f','s16le','-'],capture_output=True)
     return np.frombuffer(p.stdout,'<i2').astype(np.float32)/32768

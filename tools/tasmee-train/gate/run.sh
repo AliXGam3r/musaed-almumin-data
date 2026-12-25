@@ -17,7 +17,7 @@ if N.get('model'):
     print('CASE | cons base>new | vowel | madd_miss | sub del ins')
     for k,b in B['model'].items():
         n=N['model'].get(k)
-        if n:print(k,'|',b['cons_err%'],'>',n['cons_err%'],'|',b['vowel_err%'],'>',n['vowel_err%'],'|',b['madd_miss%'],'>',n['madd_miss%'],'| s',b['C_sub'],'>',n['C_sub'],'d',b['C_del'],'>',n['C_del'],'i',b['C_ins'],'>',n['C_ins'])
+        if n:print(k.replace('hafs-','h').replace('/1.0',''),'|',b['cons_err%'],'>',n['cons_err%'],'|',b['vowel_err%'],'>',n['vowel_err%'],'|',b['madd_miss%'],'>',n['madd_miss%'],'| s',b['C_sub'],'>',n['C_sub'],'d',b['C_del'],'>',n['C_del'],'i',b['C_ins'],'>',n['C_ins'])
     print('CASE | قصر مدّ (متصل/لازم) | غنّة ناقصة | شدّة ساقطة | شدّة زائدة   — إنذار كاذب متوقَّع في تلاوة صحيحة، أساس>جديد')
     for k,b in B['model'].items():
         n=N['model'].get(k)

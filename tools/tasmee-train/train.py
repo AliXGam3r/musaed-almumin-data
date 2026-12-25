@@ -13,7 +13,7 @@ def raw(x):return ''.join(ch for ch in x if ch not in SKX and ch!=' ')
 def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
-A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,
+A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
        eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
@@ -211,13 +211,19 @@ def make(sh,item,mode,rng):
         if rng.random()<p:
             r=rng.uniform(lo,hi);nt=int(round(m.shape[1]/r));nt=min(LIM,max(nt,int(2*1.25*need)+8))
             if nt!=m.shape[1]:m=interp(m,nt)
+        if rng.random()<A['p_rev']:
+            # صدى الغرفة/المسجد: ذيل طاقة يتلاشى بعد كل صوت (كثير من التسجيلات والمستخدمين في أماكن فيها صدى)
+            rt=rng.uniform(0.25,1.3);al=10**(-0.06/rt);g=rng.uniform(0.15,1.2);P=np.power(10.0,m);tail=np.empty_like(P);r=np.zeros(80,np.float32)
+            for t in range(P.shape[1]):
+                tail[:,t]=r;r=al*r+P[:,t]
+            m=np.log10(P+g*(1-al)*tail+1e-10).astype(np.float32)
         S=float(np.percentile(m,90))
         if rng.random()<0.3:   # ضجيج خفيف
             snr=rng.uniform(12,35);tilt=rng.uniform(-1.5,0.5);nz=(S-snr/10)+tilt*(np.arange(80)[:,None]/80-0.5)+np.random.default_rng(rng.randrange(2**31)).normal(0,0.12,m.shape).astype(np.float32)
             m=np.log10(np.power(10.0,m)+np.power(10.0,nz)).astype(np.float32)
         if rng.random()<0.5:m=m+rng.uniform(-1.0,0.3)
-        if rng.random()<0.1:   # صوت شبيه بسماعة الهاتف
-            g=np.zeros((80,1),np.float32);g[56:]-=rng.uniform(1.5,4);g[:5]-=rng.uniform(0.5,2);m=m+g
+        if rng.random()<0.15:   # تسجيل ضيّق النطاق (هاتف/تسجيل قديم): نُضعف ما فوق حدّ عشوائي بين ≈1.8 و4.5 كيلوهرتز
+            g=np.zeros((80,1),np.float32);g[rng.randrange(40,65):]-=rng.uniform(1.5,5);g[:5]-=rng.uniform(0.0,2);m=m+g
         if rng.random()<0.15:
             w=rng.randrange(2,7);b0=rng.randrange(0,80-w);m=m.copy();m[b0:b0+w]=m.min()
         pa,pb=rng.randrange(20,80),rng.randrange(20,80)
