@@ -10,6 +10,8 @@ on:
       minutes: {description: 'حدّ زمن التدريب بالدقائق', default: '285'}
       epochs: {description: 'عدد الدورات', default: '4'}
       cfgs: {description: 'الإعدادات (JSON)', default: '["a","b","c"]'}
+      train: {description: 'yes للتدريب هنا بعد التجهيز', default: 'yes'}
+      publish: {description: 'yes لنشر البيانات المجهّزة على مخزننا (للتدريب على جهاز فيه كرت شاشة)', default: 'no'}
 jobs:
   prep:
     runs-on: ubuntu-latest
@@ -47,8 +49,37 @@ jobs:
           retention-days: 3
           compression-level: 1
           if-no-files-found: ignore
+  publish:
+    needs: prep
+    if: inputs.publish == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/tasmee-train
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mel-*
+          path: data
+          merge-multiple: true
+      - name: publish
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          pip install -q awscli
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          python3 -c "import os,json;d='data';json.dump({f:os.path.getsize(d+'/'+f) for f in sorted(os.listdir(d)) if f!='index.json'},open(d+'/index.json','w'))"
+          ls data | wc -l; du -sh data
+          aws s3 sync data/ "s3://$B/d/train/data/${{ inputs.tag }}/" --acl public-read --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
+          echo "published d/train/data/${{ inputs.tag }}/"
   train:
     needs: prep
+    if: inputs.train == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:

@@ -5,7 +5,7 @@
 import os,sys,json,gzip,subprocess,time,collections,urllib.request,numpy as np,torch,edlib
 HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
 from common import build as build_model,PHONEMES
-from align import build as build_toks,viterbi,word_spans,tok_scores
+from align import build as build_toks,viterbi,word_spans,tok_scores,VSET
 from units import uer
 from quran_transcript import quran_phonetizer,MoshafAttributes
 BASE=os.environ.get('MU_BASE','https://musaed-audio.fra1.digitaloceanspaces.com')
@@ -80,6 +80,17 @@ def phon_words(text,mf,ar):
     pw=[''.join(c for c in ph[b[k]:b[k+1]] if c in SYMSET) for k in range(len(ws))]
     return ''.join(pw),pw
 TANW=set('\u064b\u064c\u064d\u08f0\u08f1\u08f2')
+def tok_layout(pw):
+    # رموز المقطع كما تبنيها المحاذاة (الحرف المكرر رمز واحد بعدد) مع كلمته وموضعه فيها وكم من تكراره داخل كلمته الأولى
+    out=[]
+    for wi,w in enumerate(pw):
+        for ci,ch in enumerate(w):
+            if out and out[-1][1]==ch and ch not in VSET:
+                out[-1][2]+=1
+                if out[-1][0]==wi:out[-1][3]+=1
+                continue
+            out.append([wi,ch,1,1,ci])
+    return out
 def process(rid,s,role,cfg):
     x=audio(rid,s);T=timing(rid,s);dur=len(x)/16000;st=collections.Counter()
     if dur<3:return [],{}
@@ -123,7 +134,7 @@ def process(rid,s,role,cfg):
     for i in range(1,nw):
         if F1[i-1]<0 or F0[i]<0:unsure[i]=True;continue
         G=F0[i]-F1[i-1]
-        if G<Gc:continue
+        if G<Gc and not (meta[i-1] and G>=2):continue   # رأس الآية يُفحص دائماً: كثير من قرّاء الحدر يقفون عليه وقفة خاطفة
         p0=max(0,i-2);p1=min(nw-1,i+1)
         if F0[p0]<0 or F1[p1]<0:unsure[i]=True;continue
         try:
@@ -165,7 +176,7 @@ def process(rid,s,role,cfg):
     # (٤) النطق الصحيح لكل نفَس + اختيار طول المدّ الأقرب للمسموع
     G_=[]
     for (i,j) in groups:
-        fs=max(cutb[i],F0[i]-15);fe=min(cutb[j+1],F1[j]+60);d=(fe-fs)/50
+        fs=max(cutb[i],F0[i]-25);fe=min(cutb[j+1],F1[j]+60);d=(fe-fs)/50
         if d<0.8 or d>cfg.get('maxdur',27.0):st['len_skip']+=1;continue
         heard=greedy_str(LP[fs:fe]);c=[]
         try:
@@ -206,7 +217,15 @@ def process(rid,s,role,cfg):
         rec_={'rid':rid,'s':s,'w':[ids[g['i']][0]+1,ids[g['i']][1],ids[g['j']][0]+1,ids[g['j']][1]],'dur':round((fe-fs)/50,2),'uer':round(r,3),'mf':mf,'ar':ar,'lab':ph,'pw':pw,'wb':wb,'wmin':round(mn,2),'sc':round(allsc,3),'extra':extra,'heard':g['heard'],'role':role}
         good=r<=cfg['uer'] and mn>=cfg['wmin'] and allsc>=cfg['sc'] and extra<=cfg.get('extra',10)
         if good:
-            st['ok']+=1;st['sec']+=(fe-fs)/50;rec_['mel']=raw_mel(x[fs*320:fe*320])[:, :2*(fe-fs)].astype(np.float16);clips.append(rec_)
+            fe2=int(min(cutb[g['j']+1],F1[g['j']]+150,fs+1475,NF));fe2=max(fe2,int(fe))
+            st['ok']+=1;st['sec']+=(fe2-fs)/50;rec_['mel']=raw_mel(x[fs*320:fe2*320])[:, :2*(fe2-fs)].astype(np.float16)
+            rec_['fs']=int(fs);rec_['fe']=int(fe2);rec_['dur']=round((fe2-fs)/50,2)
+            lay=tok_layout(pw);sym=[k for k,t in enumerate(toks) if t['s']>=0]
+            if len(sym)==len(lay) and all(toks[k]['c']==l[1] and toks[k]['n']==l[2] for k,l in zip(sym,lay)):
+                rec_['tk']={'c':''.join(l[1] for l in lay),'n':[l[2] for l in lay],'n1':[l[3] for l in lay],'w':[l[0] for l in lay],'p':[l[4] for l in lay],
+                            'f':[int(fr0[k]) for k in sym],'e':[int(fr1[k]) for k in sym]}
+            else:st['tk_miss']+=1
+            clips.append(rec_)
         else:
             st['rej']+=1
             if cfg.get('keep_rej'):rec_['mel']=None;clips.append(rec_)
