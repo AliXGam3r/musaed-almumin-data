@@ -4,7 +4,7 @@ from faster_whisper.feature_extractor import FeatureExtractor
 GH=os.environ.get('MU_GATE_HOME');MD=GH or '/home/claude/ctc';DATA=GH or '/home/claude/musaed-almumin-data'   # MU_GATE_HOME: تشغيل البوابة خارج مساحة العمل
 meta=json.load(open(MD+'/config.json'));PH=meta['phonemes']
 so=ort.SessionOptions();so.intra_op_num_threads=int(os.environ.get('MU_THR','2'))
-sess=ort.InferenceSession(os.environ.get('MU_ONNX',MD+'/onnx/model-int8.onnx'),so,providers=['CPUExecutionProvider'])  # MU_ONNX: نموذج بديل للمقارنة
+sess=None if os.environ.get('MU_NOMODEL') else ort.InferenceSession(os.environ.get('MU_ONNX',MD+'/onnx/model-int8.onnx'),so,providers=['CPUExecutionProvider'])  # MU_ONNX: نموذج بديل للمقارنة
 fe=FeatureExtractor(feature_size=80)
 REC={r['id']:r for r in json.load(open(DATA+'/recitations.v56.json'))['list']}
 # مراجع إضافية للاختبار والتدريب (تُقرأ من مصدرها مباشرة)

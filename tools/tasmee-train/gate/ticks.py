@@ -1,7 +1,7 @@
 # «نبضات السمع» كما يراها التطبيق (نافذة 6 ثوانٍ كل 160 مللي ثانية) لتلاوات الاختبار. تُحسب مرة لكل نموذج على أجهزة GitHub
 # (الجزء الثقيل: تشغيل النموذج) وتُحفظ على خادمنا؛ ثم يُشغَّل متابِع التطبيق عليها محلياً في ثوانٍ.
 #   MU_GATE_HOME=<هذا المجلد> MU_ONNX=<النموذج> python ticks.py <outdir> <spec>
-#   spec:  p:<rid>:<s1+s2>:<tempo>  تلاوة صحيحة   |   e:<rid>:<s>  أخطاء كلمات مزروعة   |   t:<rid>:<s>  أخطاء تجويد مزروعة (الصوت المزروع من خادمنا)
+#   spec:  p:<rid>:<s1+s2>:<tempo>  تلاوة صحيحة   |   e:<rid>:<s>  أخطاء كلمات مزروعة   |   h:<rid>:<s>  أخطاء حركات مزروعة   |   t:<rid>:<s>  أخطاء تجويد مزروعة (الصوت المزروع من خادمنا)
 import sys,os,json,gzip,io,time,random,urllib.request,numpy as np
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from lib import *
@@ -41,6 +41,64 @@ def plant_err(rid,s,seed=5,step=13):
                 j=rng.choice(c);out.append(x[int(W[j][2]*SR):int(W[j][3]*SR)]);plan.append((g,'sub',ph,W[j][4]))
         pos=t1
     out.append(x[int(pos*SR):]);return np.concatenate(out+[np.zeros(SR*2,np.float32)]),plan,len(W)
+_IDX=None
+def skel(p):return ''.join(ch for ch in p if ch not in 'َُِ'+SKX)
+def hk_index():
+    # كل كلمات المصحف (وسط الآية) مفهرسة بهيكلها بلا الحركات القصيرة
+    global _IDX
+    if _IDX is None:
+        _IDX={}
+        for k,v in PHON.items():
+            if ':' not in k:continue
+            s,a=k.split(':');ws=v.split('|')
+            for w,ph in enumerate(ws):
+                if 1<=w<len(ws)-1:_IDX.setdefault(skel(ph),[]).append((int(s),int(a)-1,w,ph))
+    return _IDX
+def hk_diff(p,q):
+    # كلمتان بهيكل واحد تختلفان في حركة قصيرة واحدة فقط → نوع الموضع: end (حركة آخر الكلمة) · nas (تنوين: بعدها نون/غنّة فقط) · in (داخل الكلمة)
+    if p==q or len(p)!=len(q):return None
+    d=[i for i,(x,y) in enumerate(zip(p,q)) if x!=y]
+    if len(d)!=1 or p[d[0]] not in 'َُِ' or q[d[0]] not in 'َُِ':return None
+    rest=''.join(ch for ch in p[d[0]+1:] if ch not in SKX);nv=sum(1 for ch in p if ch in 'َُِ')
+    if not rest:return 'end'
+    if all(ch in 'نںم۾' for ch in rest):return 'in' if nv==1 else 'nas'      # كلمة بحركة واحدة (مِن/مَن، إِن/أَن): الحركة داخلها لا في آخرها
+    return 'in'
+HK_TEST={67,78,93,94,95,112,113,114}
+def plant_hk(rid,s,seed=7,step=8,maxn=26):
+    # خطأ حركة حقيقي الصوت: نستبدل الكلمة بالكلمة نفسها بحركة واحدة مختلفة، من تلاوة القارئ نفسه في سورة أخرى (36 فما بعد، غير سور الاختبار)
+    x=audio(rid,s);T=timing(rid,s);rng=random.Random(seed);W=[]
+    for a in range(len(T)):
+        ws=PHON[f'{s}:{a+1}'].split('|')
+        if len(ws)!=len(T[a]):return None
+        for w in range(len(ws)):
+            t0=T[a][w]/1000;t1=(T[a][w+1]/1000) if w+1<len(ws) else ((T[a+1][0]/1000-0.15) if a+1<len(T) else len(x)/SR)
+            W.append((a,w,t0,max(t0+0.05,t1),ws[w],len(ws)))
+    IDX=hk_index();aud={}
+    def wtime(s2,a,w):
+        try:T2=timing(rid,s2);ws=PHON[f'{s2}:{a+1}'].split('|')
+        except Exception:return None
+        if a>=len(T2) or len(ws)!=len(T2[a]) or w+1>=len(ws):return None
+        return T2[a][w]/1000,T2[a][w+1]/1000
+    out=[];pos=0.0;plan=[];cur=0;g=rng.randrange(3,7)
+    while g<len(W)-3 and len(plan)<maxn:
+        a,w,t0,t1,ph,n=W[g];done=False
+        if 1<=w<n-1 and t1-t0>0.15:
+            cands=[]
+            for s2,a2,w2,ph2 in IDX.get(skel(ph),[]):
+                if s2==s or s2 in HK_TEST or s2<36:continue
+                k=hk_diff(ph,ph2)
+                if k:cands.append((s2,a2,w2,ph2,k))
+            cands.sort(key=lambda c:(-c[0],c[1],c[2]))
+            for s2,a2,w2,ph2,k in cands[:6]:
+                tt=wtime(s2,a2,w2)
+                if not tt or not(0.6<(tt[1]-tt[0])/(t1-t0)<1.6):continue
+                if s2 not in aud:aud[s2]=audio(rid,s2)
+                seg=aud[s2][int(tt[0]*SR):int(tt[1]*SR)]
+                if len(seg)<SR*0.12:continue
+                pre=x[int(pos*SR):int(t0*SR)];out.append(pre);cur+=len(pre);u0=cur/SR;out.append(seg);cur+=len(seg);pos=t1
+                plan.append((g,'hk-'+k,ph,ph2,s2,round(u0,2),round(cur/SR,2)));done=True;break
+        g+=(step+rng.randrange(0,4)) if done else 1
+    out.append(x[int(pos*SR):]);return np.concatenate(out+[np.zeros(SR*2,np.float32)]),plan,len(W)
 def stream(spec):
     p=spec.split(':');kind,rid=p[0],p[1]
     if kind=='p':
@@ -49,6 +107,9 @@ def stream(spec):
     s=int(p[2])
     if kind=='e':
         r=plant_err(rid,s);assert r is not None,'timing mismatch '+spec
+        return r[0],{'plan':r[1],'nw':r[2]}
+    if kind=='h':
+        r=plant_hk(rid,s);assert r is not None,'timing mismatch '+spec
         return r[0],{'plan':r[1],'nw':r[2]}
     if kind=='t':
         def get(u):
