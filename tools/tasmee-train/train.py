@@ -14,7 +14,7 @@ def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
 A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
-       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0)
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
@@ -216,6 +216,12 @@ def make(sh,item,mode,rng):
         if rng.random()<p:
             r=rng.uniform(lo,hi);nt=int(round(m.shape[1]/r));nt=min(LIM,max(nt,int(2*1.25*need)+8))
             if nt!=m.shape[1]:m=interp(m,nt)
+        if rng.random()<A['p_vtlp']:
+            # اختلاف الأصوات (طول المجرى الصوتي يختلف من شخص لآخر): نمطّ أو نضغط محور التردد قليلاً. بيانات التدريب قرّاء محترفون،
+            # والمستخدم صوت عادي (رجل، امرأة، فتى) لم يُسمع مثله؛ هذا يقرّب النموذج من تنوّع أصوات الناس دون تغيير ما قيل.
+            al=rng.uniform(0.88,1.12);bb=np.arange(80,dtype=np.float32);b0=0.8*79*min(al,1.0)/al
+            src=np.where(bb<=b0,bb*al,b0*al+(bb-b0)*(79-b0*al)/(79-b0));i0=np.clip(np.floor(src).astype(np.int64),0,78);fq=(src-i0).astype(np.float32)[:,None]
+            m=(m[i0]*(1-fq)+m[i0+1]*fq).astype(np.float32)
         if rng.random()<A['p_rev']:
             # صدى الغرفة/المسجد: ذيل طاقة يتلاشى بعد كل صوت (كثير من التسجيلات والمستخدمين في أماكن فيها صدى)
             rt=rng.uniform(0.25,1.3);al=10**(-0.06/rt);g=rng.uniform(0.15,1.2);P=np.power(10.0,m);tail=np.empty_like(P);r=np.zeros(80,np.float32)
@@ -223,8 +229,8 @@ def make(sh,item,mode,rng):
                 tail[:,t]=r;r=al*r+P[:,t]
             m=np.log10(P+g*(1-al)*tail+1e-10).astype(np.float32)
         S=float(np.percentile(m,90))
-        if rng.random()<0.3:   # ضجيج خفيف
-            snr=rng.uniform(12,35);tilt=rng.uniform(-1.5,0.5);nz=(S-snr/10)+tilt*(np.arange(80)[:,None]/80-0.5)+np.random.default_rng(rng.randrange(2**31)).normal(0,0.12,m.shape).astype(np.float32)
+        if rng.random()<A['p_noise']:   # ضجيج الغرفة/الشارع/المكيّف (مايك الجوال يلتقطه أكثر من الاستوديو)
+            snr=rng.uniform(8,35);tilt=rng.uniform(-1.5,0.5);nz=(S-snr/10)+tilt*(np.arange(80)[:,None]/80-0.5)+np.random.default_rng(rng.randrange(2**31)).normal(0,0.12,m.shape).astype(np.float32)
             m=np.log10(np.power(10.0,m)+np.power(10.0,nz)).astype(np.float32)
         if rng.random()<0.5:m=m+rng.uniform(-1.0,0.3)
         if rng.random()<0.15:   # تسجيل ضيّق النطاق (هاتف/تسجيل قديم): نُضعف ما فوق حدّ عشوائي بين ≈1.8 و4.5 كيلوهرتز
@@ -324,7 +330,7 @@ def brief(ev):
 def score(ev):
     v=[x['cer']+x['xer'] for x in ev.values() if x['units']];return sum(v)/max(1,len(v))
 def main():
-    torch.manual_seed(A['seed']);rng=random.Random(A['seed']);dev='cuda' if torch.cuda.is_available() else 'cpu'
+    sd=A['seed']+1000*A['ep0'];torch.manual_seed(sd);rng=random.Random(sd);dev='cuda' if torch.cuda.is_available() else 'cpu'
     if A['threads']:torch.set_num_threads(A['threads'])
     tr=Shards('train');va={k:Shards(k) for k in sorted({os.path.basename(f).split('_')[0] for f in glob.glob(DATA+'/val*_*.json')})};va={k:v for k,v in va.items() if v.items}
     hrs=sum(c['dur'] for _,c in tr.items)/3600;adj=sum(1 for x in tr.nxt if x>=0);tkn=sum(1 for _,c in tr.items if c.get('tk'))
@@ -342,8 +348,9 @@ def main():
     scaler=torch.amp.GradScaler('cuda',enabled=dev=='cuda');log=open(RUN+'/train_log.jsonl','a')
     ev0=evalall(model,va,dev)
     print('قبل التدريب:',brief(ev0),flush=True);log.write(json.dumps({'epoch':0,'val':ev0},ensure_ascii=False)+'\n');log.flush()
-    best=score(ev0);save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'),ensure_ascii=False);step=0;t0=time.time();T0[0]=t0;stop=False
-    for ep in range(1,A['epochs']+1):
+    best=score(ev0);save_file(model.state_dict(),RUN+'/best.safetensors');json.dump({'epoch':0,'val':ev0},open(RUN+'/best.json','w'),ensure_ascii=False);step=A['ep0']*nb;t0=time.time();T0[0]=t0;stop=False
+    if A['ep0']:print(f"استئناف بعد الدورة {A['ep0']} (الخطوة {step})",flush=True)
+    for ep in range(A['ep0']+1,A['epochs']+1):
         model.train();ls=0;ln=0
         for mel,fr,ids,labs,roles,_ in loader(tr,'train',rng):
             mel=mel.to(dev,non_blocking=True);fr=fr.to(dev)
