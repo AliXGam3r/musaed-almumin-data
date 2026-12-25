@@ -10,6 +10,9 @@ on:
       seeds: {description: 'البذور (JSON)', default: '[1,2,3,4,5,6]'}
       minutes: {description: 'زمن التدريب لكل جهاز بالدقائق', default: '300'}
       rounds: {description: 'عدد الجولات (1 أو 2)', default: '2'}
+      init: {description: 'رابط أوزان البداية للجولة الأولى (اختياري؛ الافتراضي النموذج الأساس)', default: ''}
+      lr_enc1: {description: 'معدل التعلم للجولة الأولى (المشفّر)', default: '3e-5'}
+      lr_head1: {description: 'معدل التعلم للجولة الأولى (الرأس)', default: '3e-4'}
 jobs:
   fit1:
     runs-on: ubuntu-latest
@@ -36,9 +39,9 @@ jobs:
       - name: train
         run: |
           export MU_W=$PWD/train/base-tajweed-v2.safetensors
-          if [ -f init/${{ inputs.tag }}-r1.safetensors ]; then export MU_W=$PWD/init/${{ inputs.tag }}-r1.safetensors; fi
+          if [ -n "${{ inputs.init }}" ]; then curl -sSf -o /tmp/init.safetensors "${{ inputs.init }}"; export MU_W=/tmp/init.safetensors; fi
           echo "init: $MU_W"; nproc; free -g | head -2; du -sh data
-          MU_OUT=$PWD/data MU_RUN=/tmp/run MU_A_SEED=${{ matrix.seed }} MU_A_LR_ENC=3e-5 MU_A_LR_HEAD=3e-4 MU_A_EPOCHS=4 MU_A_FRAMES=24000 MU_A_WORKERS=2 MU_A_MAX_MIN=${{ inputs.minutes }} MU_A_EVAL_N=50 python -u tools/tasmee-train/train.py
+          MU_OUT=$PWD/data MU_RUN=/tmp/run MU_A_SEED=${{ matrix.seed }} MU_A_LR_ENC=${{ inputs.lr_enc1 }} MU_A_LR_HEAD=${{ inputs.lr_head1 }} MU_A_EPOCHS=4 MU_A_FRAMES=24000 MU_A_WORKERS=2 MU_A_MAX_MIN=${{ inputs.minutes }} MU_A_EVAL_N=50 python -u tools/tasmee-train/train.py
           mkdir -p out && cp /tmp/run/train_log.jsonl /tmp/run/best.json /tmp/run/best.safetensors out/ && cp "$(ls -t /tmp/run/ep*.safetensors | head -1)" out/last.safetensors && ls -la out
       - uses: actions/upload-artifact@v4
         with:
