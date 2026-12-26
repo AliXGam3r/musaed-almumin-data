@@ -8,6 +8,7 @@ on:
       aligner: {description: 'رابط أوزان نموذج المحاذاة (safetensors)', default: 'https://musaed-audio.fra1.digitaloceanspaces.com/d/train/out/g8r1/g8r1.safetensors'}
       jobs: {description: 'الملفات: split:index:prefix (JSON)', default: '["train:0:train","train:1:train","train:2:train","train:3:train","train:4:train","train:5:train","train:6:train","train:7:train","validation:0:train","validation:1:train","validation:2:train","validation:3:train","validation:4:train","validation:5:train","validation:6:train","validation:7:train","test:0:valord","test:1:valord"]'}
       publish: {description: 'yes للنشر على مخزننا', default: 'yes'}
+      kind: {description: 'المصدر: cv (Common Voice) أو rq (RetaSy Quranic Audio Dataset، CC BY 4.0؛ الملفات train:0..2)', default: 'cv'}
 jobs:
   prep:
     runs-on: ubuntu-latest
@@ -35,9 +36,11 @@ jobs:
           MU_W: ${{ github.workspace }}/train/base-tajweed-v2.safetensors
           JOB: ${{ matrix.job }}
           ALIGNER: ${{ inputs.aligner }}
+          MU_KIND: ${{ inputs.kind }}
         run: |
           set -e
           case "$JOB" in *[!a-z0-9:]*) echo "bad job"; exit 1;; esac
+          case "$MU_KIND" in cv|rq) ;; *) echo "bad kind"; exit 1;; esac
           if [ -n "$ALIGNER" ]; then curl -sSf --retry 3 -o /tmp/aligner.safetensors "$ALIGNER"; export MU_W=/tmp/aligner.safetensors; fi
           SPLIT=$(echo "$JOB" | cut -d: -f1); IDX=$(echo "$JOB" | cut -d: -f2); PRE=$(echo "$JOB" | cut -d: -f3)
           mkdir -p data

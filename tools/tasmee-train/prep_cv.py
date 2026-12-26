@@ -3,6 +3,9 @@
 # لكل مقطع: (١) نطابق جملته مع كلمات المصحف، (٢) نبني من نطقها المجوَّد سلسلة رموز فيها اختيارات القراءة العادية (cvlab.py)،
 # (٣) نحاذيها مع ما يسمعه النموذج ونقرأ من المسار ما قيل فعلاً، (٤) نحفظ بصمته الصوتية (mel) ووسمه بنفس صيغة prep.py وبدور «ord».
 #   python prep_cv.py <split: train|validation|test> <رقم الملف 0..7> <بادئة الاسم: train|valord>
+# MU_KIND=rq : المصدر «Quranic Audio Dataset» (RetaSy/quranic_audio_dataset، رخصة CC BY 4.0 — يُذكر المصدر): ≈6800 تلاوة لقصار السور من ≈1300 متطوّع
+#   غير عربي بجوّالاتهم (3 ملفات: train 0..2). نصّ الآية في العمود Aya، والقارئ reciter_id، والتصنيف البشري final_label (لقلّة منها).
+#   نستبعد ما صُنّف خارج المطلوب أو خاطئ النطق، والباقي يمرّ بالمصفاة نفسها (المطابقة مع ما يسمعه النموذج).
 import os,sys,json,re,io,subprocess,time,collections,urllib.request,numpy as np,edlib
 HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,HERE)
 import pyarrow.parquet as pq
@@ -11,7 +14,9 @@ from align import SYM,WILD
 from modeling import PHONEMES
 from prep import raw_mel,lp_of,greedy_str,tok_layout,save,OUT
 from units import uer
-SRC=os.environ.get('MU_CV','https://huggingface.co/datasets/fixie-ai/common_voice_17_0/resolve/main/ar')
+KIND=os.environ.get('MU_KIND','cv')
+SRC=os.environ.get('MU_CV','https://huggingface.co/datasets/RetaSy/quranic_audio_dataset/resolve/main/data' if KIND=='rq' else 'https://huggingface.co/datasets/fixie-ai/common_voice_17_0/resolve/main/ar')
+RQ_BAD=('not_related_quran','not_match_aya','multiple_aya','in_complete','in_correct')
 PHON=json.load(open(HERE+'/phon.json',encoding='utf8'));UTH=json.load(open(HERE+'/uthmani_words.json',encoding='utf8'))
 DIA=re.compile('[\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u08f0-\u08ff]')
 TAN=re.compile('[\u064b\u064c\u064d\u08f0\u08f1\u08f2]')
@@ -108,7 +113,7 @@ def process(row,st):
     if not real:st['no_speech']+=1;return None
     fs=max(0,real[0]-15);fe=min(len(LP),real[-1]+25);heard=greedy_str(LP[fs:fe]);r,_,_=uer(heard,lab)
     a=int(k.split(':')[1]);sn=int(k.split(':')[0])
-    rec={'rid':'cv-'+row['client_id'][:10],'s':sn,'w':[a,u0,a,u1],'dur':round((fe-fs)/50,2),'uer':round(r,3),'lab':lab,'pw':pw,'wb':[[b0-fs,b1-fs] if b0>=0 else [-1,-1] for b0,b1 in wb],
+    rec={'rid':KIND+'-'+row['client_id'][:10],'s':sn,'w':[a,u0,a,u1],'dur':round((fe-fs)/50,2),'uer':round(r,3),'lab':lab,'pw':pw,'wb':[[b0-fs,b1-fs] if b0>=0 else [-1,-1] for b0,b1 in wb],
          'sc':round(info['sc'],3),'heard':heard,'role':'ord','dia':int(dia),'izh':[info['izh'],info['izh_n']],'fin':[info['fin_drop'],info['fin_n']],'hz':info['hz_drop'],'vd':[info.get('v_diff',0),info.get('v_n',0)],
          'age':row.get('age') or '','gender':row.get('gender') or '','fs':int(fs),'fe':int(fe),'ref':'|'.join(pw0)}
     st['izh']+=info['izh'];st['izh_n']+=info['izh_n'];st['fin_drop']+=info['fin_drop'];st['fin_n']+=info['fin_n']
@@ -129,9 +134,9 @@ def process(row,st):
     else:st['tk_miss']+=1
     st['ok']+=1;st['sec']+=(fe-fs)/50;return rec
 def run(split,idx,prefix):
-    name=f'{prefix}_cvq-{split[:2]}{idx}_000';t0=time.time()
+    name=(f'{prefix}_rq-{idx}_000' if KIND=='rq' else f'{prefix}_cvq-{split[:2]}{idx}_000');t0=time.time()
     if os.path.exists(f'{OUT}/{name}.json'):return
-    url=f'{SRC}/{split}-{idx:05d}-of-00008.parquet';tmp=f'/tmp/cv_{split}_{idx}.parquet'
+    url=(f'{SRC}/train-{idx:05d}-of-00003.parquet' if KIND=='rq' else f'{SRC}/{split}-{idx:05d}-of-00008.parquet');tmp=f'/tmp/cv_{split}_{idx}.parquet'
     for t in range(4):
         try:urllib.request.urlretrieve(url,tmp);break
         except Exception as e:
@@ -140,9 +145,13 @@ def run(split,idx,prefix):
     T=pq.ParquetFile(tmp);st=collections.Counter();clips=[];n=0;spk=set()
     for bt in T.iter_batches(batch_size=32):
         d=bt.to_pydict()
-        for i in range(len(d['sentence'])):
+        for i in range(len(d['Aya' if KIND=='rq' else 'sentence'])):
             n+=1;row={c:d[c][i] for c in d}
-            if (row.get('down_votes') or 0)>=(row.get('up_votes') or 0):st['votes_skip']+=1;continue
+            if KIND=='rq':
+                if (row.get('final_label') or '') in RQ_BAD:st['votes_skip']+=1;continue
+                rid=str(row.get('reciter_id') or '');row=dict(row,sentence=str(row.get('Aya') or ''),client_id=(rid if rid and rid!='Unknown' else 'unknown').replace('-',''),age=str(row.get('reciter_age') or ''),gender=str(row.get('reciter_gender') or ''))
+                if not row['sentence'].strip() or not row.get('audio') or not row['audio'].get('bytes'):st['no_match']+=1;continue
+            elif (row.get('down_votes') or 0)>=(row.get('up_votes') or 0):st['votes_skip']+=1;continue
             try:rec=process(row,st)
             except Exception as e:st['err']+=1;print('ERR',repr(e)[:200],flush=True);rec=None
             if rec is not None:
