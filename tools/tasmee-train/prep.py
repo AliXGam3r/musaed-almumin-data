@@ -362,6 +362,8 @@ def run(plan,shard=0,nshard=1):
         if n%nshard!=shard:continue
         rid,role=job['rid'],job['role'];name=f"{job.get('set','train')}_{rid}{job.get('sfx','')}_{s:03d}"
         if os.path.exists(f'{OUT}/{name}.json'):continue
+        if time.time()-t0>float(os.environ.get('MU_TMAX','150'))*60:      # حارس الوقت: لا نبدأ سورة جديدة قرب حدّ المهمة، حتى يُرفع ما اكتمل
+            print('TIME GUARD: توقف قبل',name,'· بقي',sum(1 for m,_ in enumerate(jobs[n:]) if (n+m)%nshard==shard),'مهمة',flush=True);break
         try:
             cfg=dict(CFG[role]);cfg.update(job.get('cfg',{}))
             clips,st=process(rid,s,role,cfg);save(clips,name);tot.update({k:v for k,v in st.items() if k in('ok','sec','rej','dur')})
