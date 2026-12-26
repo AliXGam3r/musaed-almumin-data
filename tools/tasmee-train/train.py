@@ -14,7 +14,7 @@ def xdist(h,r):return edlib.align(raw(h),raw(r))['editDistance']
 from safetensors.torch import save_file
 DATA=os.environ.get('MU_OUT',HERE+'/data');RUN=os.environ.get('MU_RUN',HERE+'/run');os.makedirs(RUN,exist_ok=True)
 A=dict(epochs=6,lr_enc=3e-5,lr_head=3e-4,warm=300,frames=56000,workers=3,p_join=0.6,p_crop=0.3,p_splice=0.15,p_len=0.35,join_max=2300,p_rev=0.25,
-       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4,rep_style=1.0,rep_hadr=1.0,slow_lo=0.95,p_vow=0.0,rep_ord=1.0,p_lin=0.0)
+       eval_n=0,seed=7,max_steps=0,wd=0.01,max_min=0.0,threads=0,ep0=0,p_vtlp=0.5,p_noise=0.45,p_eq=0.4,rep_style=1.0,rep_hadr=1.0,slow_lo=0.95,p_vow=0.0,rep_ord=1.0,p_lin=0.0,p_con=0.0,rep_usr=1.0)
 for k,v in os.environ.items():
     if k.startswith('MU_A_') and k[5:].lower() in A:A[k[5:].lower()]=type(A[k[5:].lower()])(v)
 VOW='َُِاۦۥ';LMAP={'َ':'ا','ِ':'ۦ','ُ':'ۥ'};LSET=set('اۦۥ');NAS4=set('نم');NAS3=set('ں۾');LIM=2960
@@ -48,7 +48,7 @@ class Shards:
         return np.ascontiguousarray(a[o[0]:o[1]].T,dtype=np.float32) if tm else np.array(a[:,o[0]:o[1]],dtype=np.float32)
 def tempo_range(role):
     # xhadr: حدر شديد (≈190 كلمة/د) نبطّئه أحياناً ليملأ ما بين 110 و170
-    p,lo,hi={'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6),'ord':(0.4,0.9,1.25)}.get(role,(0.5,0.95,1.3))
+    p,lo,hi={'hadr':(0.5,0.92,1.12),'xhadr':(0.7,0.6,1.05),'fast':(0.7,0.95,1.6),'slow':(0.65,0.95,2.0),'style':(0.5,0.95,1.6),'ord':(0.4,0.9,1.25),'usr':(0.5,0.85,1.3)}.get(role,(0.5,0.95,1.3))
     # slow_lo<0.95: نبطّئ أحياناً أيضاً (قراءة متأنّية/تعليمية)؛ لا يُطبّق على الحدر (له مداه)
     return (p,min(lo,A['slow_lo']),hi) if role not in('hadr','xhadr') else (p,lo,hi)
 def normalize(r):
@@ -196,6 +196,40 @@ def lin_swap(m,pw,tk,rng,lo=-0.2,hi=0.8,only=None):
         if err:pw[wi]=s_[:pos]+v+LMAP[v]*2+s_[pos+2:]
         return m,pw,[(c[k]+c[k+1],v+LMAP[v]*2 if err else '',round(al,2))]
     return m,pw,[]
+# (g16) خطأ «إبدال الحرف» مصنوع: حرف يُنطق حرفاً قريباً منه — أكثر ما يخطئ فيه القارئ العادي بعد الحركات، ولم يكن في التدريب.
+# نبدّل جسم المقطع (آخر الصوت السابق + الحرف + حركته القصيرة كلها) بمثله من مقطع آخر للقارئ نفسه في السورة نفسها، حرفه هو الحرف القريب
+# وحركته هي الحركة نفسها والصوت الذي قبله هو نفسه، بالمدة والجهارة نفسيهما، ونكتب في الملصق الحرف الذي صار يُسمع.
+# قِسنا (scratch/con/con_test2.py، g10r1): يسمعه النموذج كما كُتب 72% (lo=0.8، hi=1.0؛ بلا ما قبل الحرف 29%).
+CONF={'س':'صث','ص':'س','ت':'ط','ط':'ت','د':'ض','ض':'دظ','ذ':'ظز','ظ':'ذزض','ز':'ذظ','ث':'س','ك':'ق','ق':'ك','ه':'ح','ح':'ه','ء':'ع','ع':'ء','خ':'غ','غ':'خ'}
+def con_sites(tk,T,lo=0.8,hi=1.0):
+    c=tk['c'];n=tk['n'];w=tk['w'];f=tk['f'];N=len(c);out=[]
+    for k in range(1,N-2):
+        if c[k] in LMAP or c[k] in LSET or n[k]!=1 or c[k+1] not in LMAP or n[k+1]!=1 or w[k]!=w[k+1]:continue
+        if f[k]<0 or f[k+1]<0 or f[k+2]<0 or f[k-1]<0:continue
+        Lp=2*(f[k]-f[k-1]);Lc=2*(f[k+1]-f[k]);Lv=2*(f[k+2]-f[k+1])
+        if Lc<2 or Lc>30 or Lv<3 or Lv>30 or Lp<2:continue
+        ra=2*f[k]-max(1,int(round(lo*min(Lp,16))));rb=2*f[k+1]+max(2,int(round(hi*Lv)))
+        if ra<0 or rb>T or rb-ra<6:continue
+        out.append((k,ra,rb,c[k-1]))
+    return out
+def con_swap(sh,idx,m,pw,tk,rng,tries=8):
+    k0=sh.items[idx][0];i0,i1=sh.rng_of[k0];c=tk['c'];tg=[x for x in con_sites(tk,m.shape[1]) if c[x[0]] in CONF]
+    if not tg:return m,pw,[]
+    rng.shuffle(tg)
+    for k,a,b,pv in tg[:3]:
+        X=c[k];v=c[k+1];wi=tk['w'][k];pos=tk['p'][k];s_=pw[wi]
+        if pos>=len(s_) or s_[pos]!=X:continue
+        for _ in range(tries):
+            j=rng.randrange(i0,i1);c2=sh.items[j][1];tk2=c2.get('tk')
+            if not tk2:continue
+            o=c2['o'];c2c=tk2['c']
+            ds=[d for d in con_sites(tk2,o[1]-o[0]) if c2c[d[0]] in CONF[X] and c2c[d[0]+1]==v and d[3]==pv and 0.55<=(d[2]-d[1])/(b-a)<=1.8 and (j!=idx or abs(d[0]-k)>=3)]
+            if not ds:continue
+            dk,da,db,_=rng.choice(ds);seg=interp(np.asarray(sh.mel(k0,(o[0]+da,o[0]+db)),dtype=np.float32),b-a);m=m.copy();pw=list(pw);old=m[:,a:b].copy()
+            seg=seg+float(np.clip(old.mean()-seg.mean(),-0.6,0.6));seg[:,-1]=0.5*(seg[:,-1]+old[:,-1]);seg[:,0]=0.5*(seg[:,0]+old[:,0])
+            m[:,a:b]=seg;pw[wi]=s_[:pos]+c2c[dk]+s_[pos+1:]
+            return m,pw,[(X,c2c[dk])]
+    return m,pw,[]
 def donor(sh,idx,rng):
     # كلمة من مقطع آخر للقارئ نفسه في السورة نفسها (لاستبدال كلمة بها)
     k=sh.items[idx][0];lo,hi=sh.rng_of[k]
@@ -232,6 +266,8 @@ def part(sh,idx,train,rng,head,tail):
     if c.get('tk') and A['p_lin']>0 and rng.random()<A['p_lin']:
         # خطأ اللين: احتمال مستقل، لأن المقاطع التي فيها لين وبديل صالح قليلة (≈7%)؛ إن طُبّق لم نُضف خطأ مصنوعاً آخر في المقطع نفسه
         m,pw,done=lin_swap(m,pw,c['tk'],rng);edited=bool(done)
+    if not edited and c.get('tk') and A['p_con']>0 and rng.random()<A['p_con']:
+        m,pw,done=con_swap(sh,idx,m,pw,c['tk'],rng);edited=bool(done)
     if edited:pass
     elif c.get('tk') and u<A['p_len']:
         m,pw,cut,done=perturb(m,pw,cut,c['tk'],rng);edited=bool(done)
@@ -346,7 +382,7 @@ def plan(sh,mode,rng):
         # و«ord» = أصوات عادية (ناس يقرؤون بميكروفوناتهم بلا تجويد): ساعات قليلة مقابل مئات ساعات القرّاء، فتُكرَّر ليكون لها وزن
         ext=[]
         for ch in its:
-            f={'style':A['rep_style'],'hadr':A['rep_hadr'],'xhadr':A['rep_hadr'],'ord':A['rep_ord']}.get(sh.items[ch[0]][1]['role'],1.0)
+            f={'style':A['rep_style'],'hadr':A['rep_hadr'],'xhadr':A['rep_hadr'],'ord':A['rep_ord'],'usr':A['rep_usr']}.get(sh.items[ch[0]][1]['role'],1.0)
             k=int(f)-1+(1 if ((ch[0]*2654435761)%1000)/1000<f-int(f) else 0)
             ext+=[ch]*max(0,k)
         its=its+ext
