@@ -12,9 +12,9 @@ def ticks(x,W=6.0,every=0.16):
     while t<n:
         t=min(n,t+every);a=max(0.0,t-W);seg=x[int(a*SR):int(t*SR)]
         if len(seg)<SR*0.3:continue
-        g=greedy(logprobs(seg))
+        g,al,aq=greedy_alt(logprobs(seg))
         lv=float(np.sqrt(np.mean(x[max(0,int((t-0.25)*SR)):int(t*SR)]**2)+1e-12))
-        yield {'now':round(t,2),'s':''.join(c for c,_,_ in g),'t':[round(a+tt,2) for _,tt,_ in g],'p':[p for _,_,p in g],'lv':round(lv,5)}
+        yield {'now':round(t,2),'s':''.join(c for c,_,_ in g),'t':[round(a+tt,2) for _,tt,_ in g],'p':[p for _,_,p in g],'a':al,'q':aq,'lv':round(lv,5)}
 def cons_of(p):return ''.join(ch for ch in p if ch not in 'َُِ'+SKX)
 def plant_err(rid,s,seed=5,step=13):
     # حذف كلمة أو استبدالها بكلمة أخرى للقارئ نفسه (بحسب توقيت الكلمات؛ بلا نموذج، فالنتيجة واحدة على كل جهاز)

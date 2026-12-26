@@ -23,6 +23,27 @@ def greedy(lp,lead=0.4):
         if i!=prev and i!=0:out.append((PH[i-1],round(k*0.02-lead,2),round(float(np.exp(lp[k,i])),2)))
         prev=i
     return out
+# (0.94) «الدليل اللين»: مع كل حركة قصيرة نُخرج أقوى حركة قصيرة منافسة ونسبة كتلتها في الإطارات f-1..f+2 (q=منافس/(مسموع+منافس)).
+# النموذج يغلّب أحياناً الحركة التي يتوقعها من حفظه للنص وهو «نصف سامع» لغيرها (يَوْم قُرئت مائلة إلى يُوم: q≈0.35 مقابل ≈0 في الصحيح).
+_VSH=None;_GLD={}
+def greedy_alt(lp,lead=0.4):
+    global _VSH
+    if _VSH is None:
+        _VSH=[PH.index(c)+1 for c in 'َُِ'];ix=lambda c:PH.index(c)+1;_GLD.update({ix('و'):ix('ۥ'),ix('ۥ'):ix('و'),ix('ي'):ix('ۦ'),ix('ۦ'):ix('ي')})
+    ids=lp.argmax(-1);out=[];al=[];aq=[];prev=0;n=len(ids)
+    for k,i in enumerate(ids):
+        if i!=prev and i!=0:
+            out.append((PH[i-1],round(k*0.02-lead,2),round(float(np.exp(lp[k,i])),2)));a='-';q=0
+            if i in _VSH:
+                m=np.exp(lp[max(0,k-1):min(n,k+3)][:,_VSH]).sum(0);me=_VSH.index(i);mm=float(m[me]);m[me]=0;j=int(m.argmax());qq=float(m[j]/(mm+m[j]+1e-9))
+                if qq>=0.05:a=PH[_VSH[j]-1];q=round(qq,2)
+            elif i in _GLD:
+                # حرف اللين/المدّ: منافسه نظيره (و↔ۥ ، ي↔ۦ)
+                j=_GLD[i];m=np.exp(lp[max(0,k-1):min(n,k+3)][:,[i,j]]).sum(0);qq=float(m[1]/(m[0]+m[1]+1e-9))
+                if qq>=0.05:a=PH[j-1];q=round(qq,2)
+            al.append(a);aq.append(q)
+        prev=i
+    return out,''.join(al),aq
 def audio(rid,s,tempo=1.0,src=None):
     u=src or ((REC[rid]['ob']+'%03d.ogg'%s) if 'ob' in REC[rid] else (REC[rid]['base']+'%03d.mp3'%s))
     af=[] if tempo==1.0 else ['-af','atempo=%.3f'%tempo]
