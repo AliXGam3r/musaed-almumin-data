@@ -1,4 +1,4 @@
-# تجهيز تسجيلات مستخدم التطبيق (زر «حفظ التسجيل»: ملف wav + ملف json) بصيغة التدريب، بدور «ord» (قارئ عادي).
+# تجهيز تسجيلات مستخدم التطبيق (زر «حفظ التسجيل»: ملف wav + ملف json) بصيغة التدريب، بدور «ord» (قارئ عادي) أو MU_ROLE=usr (صاحب التطبيق).
 # خصوصية: يعمل محلياً فقط. المخرجات (بصمة mel + الوسم) لا تُرفع إلى GitHub ولا إلى خادم التطبيق؛ تُنقل بإذن صاحبها إلى Google Drive خاصته للتدريب على Colab.
 #   MU_W=<أوزان نموذج المحاذاة> MU_OUT=<مجلد المخرجات> python3 -I prep_user.py <rid مثل u1> <اسم الملف الناتج> <session.wav> <session.json> [آيات إضافية بعد آخر موضع=2]
 # الطريقة (مثل prep_cv.py للأصوات العادية، لكن لتسجيل طويل):
@@ -51,14 +51,30 @@ def passage(first,last,extra):
                 for wi,(pw,u) in enumerate(zip(PHON[f'{s}:{a}'].split('|'),UTH[f'{s}:{a}'])):W.append({'s':s,'a':a,'wi':wi,'pw':pw,'u':u,'sk':skel(pw)})
             a+=1
     return W
-def main(rid,name,wavp,jsonp,extra=2):
+def cut_out(segs,cuts):
+    # نحذف من كل نفَس النوافذ الممنوعة (بالثواني) ونبقي الأجزاء الباقية إن كانت بطول كافٍ
+    out=[]
+    for a,b in segs:
+        parts=[(a,b)]
+        for c0,c1 in cuts:
+            f0,f1=int(c0*50),int(c1*50)+1;nx=[]
+            for x0,x1 in parts:
+                if f1<=x0 or f0>=x1:nx.append((x0,x1));continue
+                if f0-x0>0:nx.append((x0,f0))
+                if x1-f1>0:nx.append((f1,x1))
+            parts=nx
+        out+=[(x0,x1) for x0,x1 in parts if (x1-x0)/50>=CFG['mind']]
+    return sorted(out)
+def main(rid,name,wavp,jsonp,extra=2,cuts=None,write=True):
     w=wave.open(wavp,'rb');assert w.getframerate()==16000 and w.getnchannels()==1 and w.getsampwidth()==2,'المتوقع wav أحادي 16 كيلو'
     x=np.frombuffer(w.readframes(w.getnframes()),'<i2').astype(np.float32)/32768;w.close()
     J=json.load(open(jsonp,encoding='utf8'));W=passage(J['first'],J['last'],extra);st=collections.Counter();clips=[];ptr=0
     off=[0]
     for q in W:off.append(off[-1]+len(q['sk']))
     S=''.join(q['sk'] for q in W)
-    for a,b in breaths(x):
+    BR=breaths(x)
+    if cuts:n0=len(BR);BR=cut_out(BR,cuts);st['cut_parts']=len(BR)-n0
+    for a,b in BR:
         seg=x[a*320:b*320];LP=lp_of(seg);heard0=greedy_str(LP);hs=skel(heard0);st['seg']+=1
         if len(hs)<4:st['short']+=1;continue
         # البحث حول الموضع المتوقع أولاً (يسمح بإعادة إلى الوراء وبقفزة إلى الأمام)، ثم في المقطع كله
@@ -83,7 +99,7 @@ def main(rid,name,wavp,jsonp,extra=2):
         if not real:st['no_speech']+=1;continue
         fs=max(0,real[0]-15);fe=min(len(LP),real[-1]+25);heard=greedy_str(LP[fs:fe]);r,_,_=uer(heard,lab)
         rec={'rid':rid,'s':W[u0]['s'],'w':[W[u0]['a'],W[u0]['wi'],W[u1]['a'],W[u1]['wi']],'dur':round((fe-fs)/50,2),'uer':round(r,3),'lab':lab,'pw':pw,
-             'wb':[[b0-fs,b1-fs] if b0>=0 else [-1,-1] for b0,b1 in wb],'sc':round(info['sc'],3),'heard':heard,'role':'ord','dia':1,'izh':[info['izh'],info['izh_n']],
+             'wb':[[b0-fs,b1-fs] if b0>=0 else [-1,-1] for b0,b1 in wb],'sc':round(info['sc'],3),'heard':heard,'role':os.environ.get('MU_ROLE','ord'),'dia':1,'u':[u0,u1],'izh':[info['izh'],info['izh_n']],
              'fin':[info['fin_drop'],info['fin_n']],'hz':info['hz_drop'],'vd':[info.get('v_diff',0),info.get('v_n',0)],'fs':int(fs),'fe':int(fe),'ref':'|'.join(pw0),'t0':round(a/50,2),'src':os.path.basename(wavp)}
         if info['sc']<CFG['sc'] or r>CFG['uer']:
             st['rej']+=1;rec['mel']=None;clips.append(rec);continue
@@ -99,7 +115,7 @@ def main(rid,name,wavp,jsonp,extra=2):
             rec['tk']={'c':''.join(l[1] for l in lay),'n':[l[2] for l in lay],'n1':[l[3] for l in lay],'w':[l[0] for l in lay],'p':[l[4] for l in lay],'f':[int(p[0]-fs) for p in pos],'e':[int(p[1]-fs) for p in pos]}
         else:st['tk_miss']+=1
         st['ok']+=1;st['sec']+=(fe-fs)/50;st['words']+=len(pw);clips.append(rec);ptr=u1+1
-    save(clips,name)
+    if write:save(clips,name)
     print(f"{name}: مدة {len(x)/16000:.0f}ث · أنفاس {st['seg']} · مقبول {st['ok']} ({st['sec']:.0f}ث، {st['words']} كلمة) · مرفوض {st['rej']} · بلا مطابقة {st['no_match']} · أخرى { {k:v for k,v in st.items() if k not in('seg','ok','sec','words','rej','no_match')} }",flush=True)
     return clips,st
 if __name__=='__main__':
