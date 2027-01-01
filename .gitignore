@@ -6,3 +6,6 @@ tim/trim/
 tools/tdb/in/
 tools/tdb/res/
 tools/tdb/__pycache__/
+tools/sem/res/
+tools/sem/model/
+semw/

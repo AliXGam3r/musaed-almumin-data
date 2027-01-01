@@ -1,0 +1,44 @@
+# مادة تدريب «البحث الذكي» في الأحاديث: عبارات بحث بصياغة الناس اليوم لكل حديث (Claude API على دفعات، بلا مفتاح مخزَّن).
+# يعمل عند إضافة ملف طلب في tools/sem/run/ . النتيجة في artifact ولا تُعرض في التطبيق.
+name: sem-qgen
+on:
+  push:
+    branches: [main]
+    paths: ['tools/sem/run/*.json']
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: sem-qgen
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    env:
+      TDB_FEDERATION_RULE_ID: fdrl_01X43UXv619GfAJo9uLYaRNu
+      TDB_ORGANIZATION_ID: 95e6eb5d-4f59-4cf4-bf9f-7e2b1a6e4e86
+      TDB_SERVICE_ACCOUNT_ID: svac_015KPPaQXqAVtkMnxMp8v1xz
+      TDB_WORKSPACE_ID: wrkspc_01JfuespbtHXoUBP7fAr6uuG
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the request added by this push
+        run: |
+          set -euo pipefail
+          pip install -q 'anthropic>=2.25,<3'
+          f=$(git diff --name-only --diff-filter=A HEAD~1 HEAD -- 'tools/sem/run/*.json' | sort | tail -1)
+          [ -n "$f" ] || { echo "no request"; exit 0; }
+          python3 tools/sem/corpus.py had/ semw/ | tail -2
+          SEMW=semw/ python3 tools/sem/qgen.py "$f"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: semq-${{ github.run_id }}
+          path: tools/sem/res/
+          retention-days: 7
+          if-no-files-found: ignore
