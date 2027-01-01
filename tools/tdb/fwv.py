@@ -39,9 +39,11 @@ def collect(c, ids, exp):
                 m = r.result.message; tin += m.usage.input_tokens; tout += m.usage.output_tokens
                 txt = ''.join(x.text for x in m.content if x.type == 'text'); got = {}
                 for ln in txt.replace('\r', '').split('\n'):
-                    mm = re.match(r'^\[(\d+:\d+)\]\s*#\s*(\d+)\s*(.*)$', ln.strip())
+                    mm = re.match(r'^\[(\d+:\d+)\]\s*#\s*(\d+)\s*(.*)$', ln.strip().strip('`').lstrip('-•* ').strip().strip('`').strip())
                     if mm and (mm.group(1), int(mm.group(2))) not in got: got[(mm.group(1), int(mm.group(2)))] = mm.group(3).strip()
                 if m.stop_reason != 'end_turn': bad += 1; W.write(json.dumps({'p': p, 'fail': 'stop=' + str(m.stop_reason)}) + '\n')
+                if any((k, i) not in got for k, i in exp[p]):      # شكل غير متوقع: يُحفظ النص الخام للفحص (أحكام المدقق لا نص التفسير)
+                    os.makedirs(f'{RES}/fwv_raw', exist_ok=True); open(f'{RES}/fwv_raw/{p}.txt', 'w', encoding='utf8').write(txt)
                 for k, i in exp[p]:
                     v = got.get((k, i))
                     if v is None: bad += 1; W.write(json.dumps({'p': p, 'k': k, 'n': i, 'fail': 'missing'}) + '\n'); continue
