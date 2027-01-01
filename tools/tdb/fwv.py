@@ -23,10 +23,23 @@ def items(p):
             if OBJ is not None and f'{k}#{n}' not in (OBJ.get(str(p)) or {}): continue
             out.append((k, n, '*ف' + x[1:] if x.startswith('*') else x))
     return out
+def compact(p, keys):
+    """نص الصفحة مختصراً للتحكيم: كل الآيات، ومن كل مصدر الأسطر التي تشرح الآيات المعنيّة فقط، وفوائد الكتاب كلها."""
+    out = []; keep = True
+    for ln in F.page_text(p).split('\n'):
+        if ln.startswith('--- '): sec = ln; keep = True; out.append(ln); continue
+        if ln.startswith('### ') or sec.startswith('--- الآيات') or sec.startswith('--- فوائد الصفحة'): out.append(ln); continue
+        m = re.match(r'^\[(\d+):(\d+)(?:-(\d+))?\] ', ln)
+        if m:
+            s_, a1, a2 = int(m.group(1)), int(m.group(2)), int(m.group(3) or m.group(2))
+            keep = any(f'{s_}:{a}' in keys for a in range(a1, a2 + 1))
+        if keep: out.append(ln)
+    return '\n'.join(out)
 def text(p, its):
-    if OBJ is None: tail = '=== فوائد للتدقيق ===\n' + '\n'.join(f'[{k}]#{n} {x}' for k, n, x in its)
-    else: tail = '=== فوائد واعتراضات ===\n' + '\n'.join(f'[{k}]#{n} {x}\nاعتراض المدقق: {OBJ[str(p)][f"{k}#{n}"]}' for k, n, x in its)
-    return F.page_text(p) + '\n' + tail
+    if OBJ is None: return F.page_text(p) + '\n=== فوائد للتدقيق ===\n' + '\n'.join(f'[{k}]#{n} {x}' for k, n, x in its)
+    tail = '=== فوائد واعتراضات ===\n' + '\n'.join(f'[{k}]#{n} {x}\nاعتراض المدقق: {OBJ[str(p)][f"{k}#{n}"]}' for k, n, x in its)
+    full = not REQ.get('compact') or any(x.startswith('*') for _, _, x in its)      # نقل فائدة الكتاب يحتاج شرح آيات الصفحة كلها
+    return (F.page_text(p) if full else compact(p, {k for k, _, _ in its})) + '\n' + tail
 def collect(c, ids, exp):
     n = bad = err = 0; tin = tout = 0
     with open(f'{RES}/fwv.jsonl', 'w', encoding='utf8') as W:
