@@ -1,0 +1,54 @@
+# يقيس بداية الكلام ونهايته في ملفات قرّاء «آية آية» على خادمنا، ليصل المشغّل الآيات بسكتة طبيعية بلا قصّ. لا يغيّر أي ملف صوتي.
+# الناتج: d/tim/trim/<القارئ>.v1.json.gz
+name: audio-trim
+on:
+  workflow_dispatch:
+    inputs:
+      keys: {description: 'مفاتيح القرّاء (JSON) أو all', required: false, default: 'all'}
+permissions: {contents: read}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      keys: ${{ steps.q.outputs.keys }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: q
+        env:
+          KEYS: ${{ inputs.keys }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json,glob,os
+          rec=sorted(glob.glob('recitations.v*.json'),key=lambda f:int(f.split('.v')[1].split('.')[0]))[-1]
+          L=list(json.load(open(rec))['ay'].keys())
+          i=os.environ.get('KEYS','all').strip()
+          print('keys='+json.dumps(L if i in('','all') else json.loads(i)))
+          PY
+  trim:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        key: ${{ fromJson(needs.plan.outputs.keys) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null && pip install -q awscli numpy
+      - name: Measure
+        env:
+          RKEY: ${{ matrix.key }}
+        run: python3 tools/scan/trim_job.py "$RKEY"
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          for f in out/*.v1.json.gz; do
+            aws s3 cp "$f" "s3://$B/d/tim/trim/$(basename $f)" --acl public-read --content-type application/gzip --cache-control "public, max-age=86400" --only-show-errors --endpoint-url "$EP"
+          done
