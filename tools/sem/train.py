@@ -6,7 +6,7 @@
 import json,sys,os,re,math,random,hashlib,struct,collections,time,numpy as np,torch
 W=sys.argv[1] if len(sys.argv)>1 else 'semw/';MODEL=os.environ.get('SEM_MODEL','intfloat/multilingual-e5-small');D=int(os.environ.get('SEM_DIM','128'))
 LIMIT=int(os.environ.get('SEM_LIMIT','0'));EPOCHS=int(os.environ.get('SEM_EPOCHS','20'));VMAX=int(os.environ.get('SEM_VOCAB','30000'))
-random.seed(11);np.random.seed(11);torch.manual_seed(11);torch.set_num_threads(os.cpu_count() or 2)
+random.seed(11);np.random.seed(11);torch.manual_seed(11);torch.set_num_threads(int(os.environ.get('SEM_THREADS') or os.cpu_count() or 2))
 OUTD=os.environ.get('SEM_OUT','out');T0=time.time();log=lambda *a:print('[%5.0fs]'%(time.time()-T0),*a,flush=True)
 # ---- التطبيع والتجذيع: مطابقان تماماً لما في التطبيق (had.js) ----
 _tsh=re.compile('[\u064b-\u0652\u0670\u0640]');_non=re.compile('[^\u0621-\u064a0-9 ]')
@@ -46,14 +46,20 @@ NQ=0
 if os.path.exists(W+'qgen.jsonl'):
     gid=json.load(open(W+'gid.json'));GD={}
     for d,g in enumerate(gid):GD.setdefault('g%d'%g if g else 'd%d'%d,[]).append(d)
-    for l in open(W+'qgen.jsonl',encoding='utf8'):
-        x=json.loads(l);ds=GD.get(x['u'])
-        if not ds:continue
-        if len(ds)>60:ds=random.sample(ds,60)
-        held=3 if int(hashlib.md5(x['u'].encode()).hexdigest(),16)%15==0 else 0
-        for q in x['q']:
-            q=re.sub(r'\s+',' ',q).strip()
-            if len(q)>=4:P.append({'t':q[:200],'d':sorted(ds),'k':'Q','h':held});NQ+=1
+    # (v4) مجموعتا العبارات؛ ومن كل حديث غير محجوز تُحجز عبارة واحدة من المجموعة الأولى للقياس «حديث معروف بصياغة جديدة» (h=4)
+    QF=['qgen.jsonl']+(['qgen2.jsonl'] if os.path.exists(W+'qgen2.jsonl') and os.environ.get('SEM_Q2','1')=='1' else [])
+    for si,fn in enumerate(QF):
+        for l in open(W+fn,encoding='utf8'):
+            x=json.loads(l);ds=GD.get(x['u'])
+            if not ds:continue
+            if len(ds)>60:ds=random.sample(ds,60)
+            hx=int(hashlib.md5(x['u'].encode()).hexdigest(),16);held=3 if hx%15==0 else 0
+            for qi,q in enumerate(x['q']):
+                q=re.sub(r'\s+',' ',q).strip()
+                if len(q)>=4:P.append({'t':q[:200],'d':sorted(ds),'k':'Q','h':held or (4 if si==0 and qi==(hx//15)%len(x['q']) else 0)});NQ+=1
+FINAL=os.environ.get('SEM_FINAL')=='1'
+if FINAL:      # النموذج المنشور: يتدرّب على كل شيء بلا حجز
+    for x in P:x['h']=0
 if LIMIT:
     keep=set(range(0,N,max(1,N//LIMIT)));P=[dict(x,d=[d for d in x['d'] if d in keep]) for x in P];P=[x for x in P if x['d']]
     ids=sorted(keep);remap={d:i for i,d in enumerate(ids)};docs=[docs[d] for d in ids];N=len(docs)
@@ -78,7 +84,7 @@ QP,DP=('query: ','passage: ') if 'e5' in MODEL else ('','')
 Ed=encode(docs,DP,256,32,'docs')
 PO=[x for x in P if x['k']!='Q'];PQ=[x for x in P if x['k']=='Q'];P=PO+PQ
 Eq=encode([x['t'] for x in PO],QP,48,128,'phr')
-if PQ:Eq=np.concatenate([Eq,encode([x['t'] for x in PQ],QP,48,128,'phrq')],0)
+if PQ:Eq=np.concatenate([Eq,(encode([x['t'] for x in PQ],QP,48,128,'phrq') if float(os.environ.get('SEM_DISTILL','0')) else np.zeros((len(PQ),Eq.shape[1]),np.float32))],0)   # (v4) متجهات المعلّم للعبارات المولَّدة لا تلزم إلا مع SEM_DISTILL
 # ---- المفردات ----
 cnt=collections.Counter();cq=collections.Counter()
 for x in P:
@@ -109,12 +115,18 @@ for d in docs:
 idf=np.array([math.log(1+N/(1+df.get(i,0))) for i in range(V)],dtype=np.float32);idf/=idf.mean()
 log('doc tokens avg %.1f'%(sum(len(x) for x in dtok)/N))
 TR=[i for i,x in enumerate(P) if not x['h'] and any(w in wid for w in x['w'])]
+# (v4) وحدة كل حديث (مجموعة الروايات المتطابقة) — لمتجه «تصحيح» مُتعلَّم لكل وحدة وللسلبيات الصعبة
+_um={};uidl=[_um.setdefault('g%d'%g if g else 'd%d'%d,len(_um)) for d,g in enumerate(gid)];NU=len(_um);tU=torch.tensor(uidl)
+RESW=os.environ.get('SEM_RES','1')=='1';RDROP=float(os.environ.get('SEM_RDROP','0.3'));RL2=float(os.environ.get('SEM_RL2','0.02'))
+HNON=os.environ.get('SEM_HN','1')=='1';HNS=int(os.environ.get('SEM_HN_START','8'));HNE=int(os.environ.get('SEM_HN_EVERY','4'));HN={}
+res=torch.nn.Embedding(NU,D,sparse=True)
+with torch.no_grad():res.weight.zero_()
 U0=W0/np.maximum(1e-6,np.linalg.norm(W0,axis=1,keepdims=True))*idf[:,None]
 emb=torch.nn.EmbeddingBag(V,D,mode='sum',sparse=True);embD=torch.nn.EmbeddingBag(V,D,mode='sum',sparse=True)
 with torch.no_grad():emb.weight.copy_(torch.from_numpy(U0));embD.weight.copy_(torch.from_numpy(U0))
 mix=torch.nn.Parameter(torch.tensor(float(os.environ.get('SEM_MIX0','0.0'))))
 LR=float(os.environ.get('SEM_LR','0.004'))
-opt=torch.optim.SparseAdam(list(emb.parameters())+list(embD.parameters()),lr=LR);opt2=torch.optim.Adam([mix],lr=0.02)
+opt=torch.optim.SparseAdam(list(emb.parameters())+list(embD.parameters())+list(res.parameters()),lr=LR);opt2=torch.optim.Adam([mix],lr=0.02)
 tQ=torch.from_numpy(Dq);TAU=float(os.environ.get('SEM_TAU','0.05'));BS=int(os.environ.get('SEM_BS','512'));DISTILL=float(os.environ.get('SEM_DISTILL','0'))
 def batch(idx,train):
     ids=[];off=[]
@@ -130,13 +142,32 @@ def dvec(ds,train=False):
     if train:arrs=[a[np.random.rand(len(a))>0.1] if len(a)>6 else a for a in arrs];arrs=[a if len(a) else dtok[d] for a,d in zip(arrs,ds)]
     off=np.zeros(len(arrs),dtype=np.int64);off[1:]=np.cumsum([len(a) for a in arrs])[:-1]
     bag=torch.nn.functional.normalize(embD(torch.from_numpy(np.concatenate(arrs)),torch.from_numpy(off)),dim=-1)
-    a=torch.sigmoid(mix);return torch.nn.functional.normalize(a*bag+(1-a)*tT[torch.as_tensor(ds)],dim=-1)
+    a=torch.sigmoid(mix);v=a*bag+(1-a)*tT[torch.as_tensor(ds)]
+    if RESW:
+        r=res(tU[torch.as_tensor(ds)])
+        if train:r=r*(torch.rand(len(ds),1)>RDROP).float()
+        v=v+r
+    return torch.nn.functional.normalize(v,dim=-1)
+def mine():     # سلبيات صعبة: لكل عبارة تدريب أحاديث يرتّبها النموذج عالياً وليست من وحدتها (المراتب 5–40 لتفادي ما هو صحيح فعلاً)
+    with torch.no_grad():
+        Dall=torch.cat([dvec(list(range(i,min(N,i+4000)))) for i in range(0,N,4000)],0)
+        for b in range(0,len(TR),2000):
+            idx=TR[b:b+2000];top=torch.topk(qvec(idx)@Dall.T,45,dim=1).indices.numpy()
+            for i,row in zip(idx,top):
+                pu=set(uidl[d] for d in P[i]['d']);HN[i]=[int(d) for d in row[4:] if uidl[int(d)] not in pu][:36]
 for ep in range(EPOCHS):
+    if HNON and ep>=HNS and (ep-HNS)%HNE==0:mine();log('mined hard negatives',len(HN))
     random.shuffle(TR);tot=0;nb=0
     for b in range(0,len(TR)-BS+1,BS):
         idx=TR[b:b+BS];q=qvec(idx,True);posl=[random.choice(P[i]['d']) for i in idx];pos=torch.tensor(posl);dv=dvec(posl,True)
-        logits=q@dv.T/TAU;same=(pos.unsqueeze(0)==pos.unsqueeze(1))&~torch.eye(len(idx),dtype=torch.bool);logits=logits.masked_fill(same,-1e4)
-        tgt=torch.arange(len(idx));loss=0.5*(torch.nn.functional.cross_entropy(logits,tgt)+torch.nn.functional.cross_entropy(logits.T,tgt))
+        pu=tU[pos];logits=q@dv.T/TAU;same=(pu.unsqueeze(0)==pu.unsqueeze(1))&~torch.eye(len(idx),dtype=torch.bool);logits=logits.masked_fill(same,-1e4)
+        tgt=torch.arange(len(idx))
+        if HN:
+            hl=[random.choice(HN[i]) if HN.get(i) else posl[(k+1)%len(posl)] for k,i in enumerate(idx)];hv=dvec(hl,True);lh=(q@hv.T/TAU).masked_fill(pu.unsqueeze(1)==tU[torch.tensor(hl)].unsqueeze(0),-1e4)
+            l1=torch.nn.functional.cross_entropy(torch.cat([logits,lh],1),tgt)
+        else:l1=torch.nn.functional.cross_entropy(logits,tgt)
+        loss=0.5*(l1+torch.nn.functional.cross_entropy(logits.T,tgt))
+        if RESW:loss=loss+RL2*(res(pu)**2).sum(-1).mean()
         if DISTILL:loss=loss+DISTILL*(1-(q*tQ[idx]).sum(-1)).mean()
         opt.zero_grad();opt2.zero_grad();loss.backward();opt.step();opt2.step();tot+=loss.item();nb+=1
     log('epoch',ep,'loss %.4f'%(tot/max(1,nb)),'mix %.3f'%float(torch.sigmoid(mix)))
@@ -151,15 +182,18 @@ def rank_metrics(S,TE):
     n=max(1,len(TE));return {'hit@10':round(h10/n,3),'recall@50':round(r50/n,3),'mrr@50':round(mrr/n,3)},top1
 REP={'model':MODEL,'D':D,'docs':N,'vocab':V,'phrases':len(P)}
 from sklearn.feature_extraction.text import TfidfVectorizer
-tf=TfidfVectorizer(analyzer=toks,sublinear_tf=True);Xd=tf.fit_transform(docs);TOP1=[]
-for name,hv in (('topics',1),('paraphrase',2),('questions',3)):
+LEX=os.environ.get('SEM_LEX')=='1';TOP1=[]
+if LEX:tf=TfidfVectorizer(analyzer=toks,sublinear_tf=True);Xd=tf.fit_transform(docs)
+for name,hv in (('topics',1),('paraphrase',2),('questions',3),('qheld',4)):
     TE=[i for i,x in enumerate(P) if x['h']==hv]
     if not TE:continue
     if len(TE)>2500:TE=random.sample(TE,2500)
     with torch.no_grad():Qs=qvec(TE).numpy()
     Ss=Qs@Dd.T;R={'n':len(TE)};R['student'],top1=rank_metrics(Ss,TE);TOP1+=top1;R['teacher'],_=rank_metrics(Dq[TE]@DdT.T,TE)
-    Sl=(tf.transform([P[i]['t'] for i in TE])@Xd.T).toarray();R['lexical'],_=rank_metrics(Sl,TE)
-    R['hybrid'],_=rank_metrics(Sl/np.maximum(1e-9,Sl.max(1,keepdims=True))*0.5+Ss*0.5,TE);REP[name]=R;log(name,json.dumps(R))
+    if LEX:      # المقارنة بالبحث اللفظي تحتاج ذاكرة كبيرة: عند الطلب فقط (SEM_LEX=1)
+        Sl=(tf.transform([P[i]['t'] for i in TE])@Xd.T).toarray();R['lexical'],_=rank_metrics(Sl,TE)
+        R['hybrid'],_=rank_metrics(Sl/np.maximum(1e-9,Sl.max(1,keepdims=True))*0.5+Ss*0.5,TE)
+    del Ss;REP[name]=R;log(name,json.dumps(R))
 if TOP1:      # عتبة «قريب في المعنى»: أسئلة من كلمات عشوائية لا معنى لها ← أعلى تشابه تحصل عليه
     rnd=[]
     for _ in range(300):
@@ -174,5 +208,5 @@ if TE:      # هل بقي الترتيب بعد التحويل إلى أعداد
     Qi=l2(np.stack([Wi[[wid[t] for t in P[i]['w'] if t in wid] or [0]].astype(np.float32).sum(0) for i in TE]));REP['int8'],_=rank_metrics(Qi@l2(Di.astype(np.float32)).T,TE);log('int8 (all heldout)',REP['int8'])
 os.makedirs(W+OUTD,exist_ok=True)
 open(W+OUTD+'/vocab.txt','w',encoding='utf8').write('\n'.join(vocab));Wi.tofile(W+OUTD+'/w.i8');Di.tofile(W+OUTD+'/docs.i8')
-json.dump(dict(REP,v=int(os.environ.get('SEM_V','3')),n=N,V=V,D=D,tok=2),open(W+OUTD+'/meta.json','w'),ensure_ascii=False)
+json.dump(dict(REP,v=int(os.environ.get('SEM_V','4')),n=N,V=V,D=D,tok=2),open(W+OUTD+'/meta.json','w'),ensure_ascii=False)
 log('exported',{f:os.path.getsize(W+OUTD+'/'+f) for f in os.listdir(W+'out')})
