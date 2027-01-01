@@ -15,7 +15,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 340
     env:
       TDB_FEDERATION_RULE_ID: fdrl_01X43UXv619GfAJo9uLYaRNu
       TDB_ORGANIZATION_ID: 95e6eb5d-4f59-4cf4-bf9f-7e2b1a6e4e86

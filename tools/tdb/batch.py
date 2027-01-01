@@ -81,6 +81,17 @@ def submit(client):
         out.append({'id': b.id, 'ids': [r['custom_id'] for r in part], 'model': MODEL, 'effort': EFFORT, 't': int(time.time())})
         print('submitted', b.id, '| requests', len(part), '| status', b.processing_status, '|', ' '.join(r['custom_id'] for r in part))
     json.dump(out, open(f'{RES}/submitted.json', 'w')); print('total requests', len(reqs), 'input bytes', tot)
+    return [o['id'] for o in out]
+
+def wait(client, ids, minutes):
+    end = time.time() + minutes * 60; last = ''
+    while time.time() < end:
+        st = [client.messages.batches.retrieve(i) for i in ids]
+        line = ' '.join(f'{b.request_counts.succeeded}+{b.request_counts.errored}/{b.request_counts.processing + b.request_counts.succeeded + b.request_counts.errored + b.request_counts.expired + b.request_counts.canceled}' for b in st)
+        if line != last: print('waiting |', line, flush=True); last = line
+        if all(b.processing_status == 'ended' for b in st): return True
+        time.sleep(45)
+    print('wait timed out: collect later with a new request'); return False
 
 def collect(client):
     want = set(REQ.get('batches') or []); n_ok = n_bad = 0; B = []
@@ -116,4 +127,8 @@ def collect(client):
 if __name__ == '__main__':
     if ACTION == 'selftest': sys.exit(0)
     c = make_client()
-    {'ping': ping, 'submit': submit, 'collect': collect}[ACTION](c)
+    if ACTION == 'submit':
+        ids = submit(c)
+        if REQ.get('wait_minutes') and wait(c, ids, float(REQ['wait_minutes'])):
+            REQ['batches'] = ids; collect(c)
+    else: {'ping': ping, 'collect': collect}[ACTION](c)
