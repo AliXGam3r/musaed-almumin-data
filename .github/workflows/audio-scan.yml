@@ -1,0 +1,45 @@
+# يفحص تلاوات القرّاء على خادمنا: الصمت الميت بين الآيات ومؤشرات صفاء الصوت. لا يغيّر أي ملف صوتي. الناتج في d/sil/
+name: audio-scan
+on:
+  workflow_dispatch:
+    inputs:
+      ids: {description: 'معرّفات القرّاء (JSON) أو all', required: false, default: 'all'}
+permissions: {contents: read}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.q.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: q
+        env:
+          IDS: ${{ inputs.ids }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json,glob,os
+          rec=sorted(glob.glob('recitations.v*.json'),key=lambda f:int(f.split('.v')[1].split('.')[0]))[-1]
+          L=[x['id'] for x in json.load(open(rec))['list']]
+          i=os.environ.get('IDS','all').strip()
+          print('ids='+json.dumps(L if i in('','all') else json.loads(i)))
+          PY
+  scan:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        id: ${{ fromJson(needs.plan.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null && pip install -q awscli numpy
+      - name: Scan
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+          RID: ${{ matrix.id }}
+        run: python3 tools/scan/scan_job.py "$RID"
