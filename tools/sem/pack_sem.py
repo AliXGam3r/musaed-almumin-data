@@ -15,7 +15,7 @@ def block(parts):      # parts: [(path, data)] في كتلة واحدة
     for p, d in parts: files[p] = [len(blocks), cl, len(d)]; cl += len(d)
     z = c.compress(b''.join(d for _, d in parts)); blocks.append([off, len(z), cl]); body.append(z); off += len(z); raw += cl
 wch = [W[i:i + CH] for i in range(0, len(W), CH)]; dch = [Dv[i:i + CH] for i in range(0, len(Dv), CH)]
-m2 = {'v': PV, 'D': meta['D'], 'n': meta['n'], 'V': meta['V'], 'thr': meta['thr'], 'wn': len(wch), 'dn': len(dch), 'model': 'musaed-sem-v%d (طالب مقطَّر من %s)' % (PV, meta.get('model', ''))}
+m2 = {'v': PV, 'tok': meta.get('tok', 1), 'D': meta['D'], 'n': meta['n'], 'V': meta['V'], 'thr': meta['thr'], 'wn': len(wch), 'dn': len(dch), 'model': 'musaed-sem-v%d (طالب مقطَّر من %s)' % (PV, meta.get('model', ''))}
 block([('sem/meta.json', J(m2)), ('sem/vocab.txt', vocab)])
 for i, x in enumerate(wch): block([(f'sem/w.{i}', x)])
 for i, x in enumerate(dch): block([(f'sem/d.{i}', x)])

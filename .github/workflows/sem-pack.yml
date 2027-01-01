@@ -1,0 +1,35 @@
+# حزمة «البحث الذكي» في الأحاديث (نموذجنا المحلي الصغير): تُبنى من tools/sem/model/<أحدث إصدار> وتُرفع إلى d/hadp/ مع دمج وصفها في فهرس الحِزم
+name: sem-pack
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ['tools/sem/model/**']
+permissions: {contents: read}
+concurrency: {group: had-pack, cancel-in-progress: false}
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          pip install -q zstandard awscli
+          V=$(ls tools/sem/model | sort -V | tail -1)
+          python3 tools/sem/pack_sem.py "tools/sem/model/$V" out_sem "https://musaed-audio.fra1.digitaloceanspaces.com/d/hadp/manifest.json?t=$(date +%s)"
+          ls -la out_sem; cat out_sem/manifest.json
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          set -euo pipefail
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          for f in out_sem/*.mpk; do
+            aws s3 cp "$f" "s3://$B/d/hadp/$(basename $f)" --acl public-read --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable" --only-show-errors --endpoint-url "$EP"
+          done
+          aws s3 cp out_sem/manifest.json "s3://$B/d/hadp/manifest.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"

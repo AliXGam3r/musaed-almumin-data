@@ -7,5 +7,5 @@ tools/tdb/in/
 tools/tdb/res/
 tools/tdb/__pycache__/
 tools/sem/res/
-tools/sem/model/
+tools/sem/model/v1/
 semw/

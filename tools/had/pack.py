@@ -67,5 +67,12 @@ for f in sorted(glob.glob(D+'sharh.*.json.gz')):sharh.add('^'+os.path.basename(f
 for d in sorted(os.listdir(V+'x')):
     for p in sorted(glob.glob(f'{V}x/{d}/*.gz'),key=num):sharh.add(f'x/{d}/{os.path.basename(p)}',rd(p))
 man={'v':PV,'nmain':NMAIN,'n':I['n'],'packs':[p.write() for p in (core,lib,sharh)]}
+# حِزم أخرى منشورة (مثل sem: البحث الذكي) تُبنى بأدواتها: نبقي وصفها في الفهرس
+try:
+    import urllib.request
+    live=json.load(urllib.request.urlopen(urllib.request.Request('https://musaed-audio.fra1.digitaloceanspaces.com/d/hadp/manifest.json',headers={'User-Agent':'musaed'}),timeout=40))
+    keep=[p for p in live.get('packs',[]) if p['id'] not in ('core','lib','sharh')]
+    if keep:man['packs'][1:1]=keep;print('kept from live manifest:',[p['id'] for p in keep])
+except Exception as e:print('live manifest not merged:',repr(e)[:120])
 open(O+'manifest.json','w').write(json.dumps(man,ensure_ascii=False))
 for p in man['packs']:print(p['id'],'files',p['files'],'raw %.1fMB'%(p['raw']/1e6),'pack %.2fMB'%(p['bytes']/1e6),p['sha256'][:12])
