@@ -1,0 +1,31 @@
+# تدقيق مستقل لعيّنة من خلاصات التدبّر: يُشغَّل بدفع ملف طلب جديد إلى tools/tdb/vrun/
+name: tdb-verify
+on:
+  push:
+    branches: [main]
+    paths: ['tools/tdb/vrun/*.json']
+permissions: {contents: read, id-token: write}
+concurrency: {group: tdb-batch, cancel-in-progress: false}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      TDB_FEDERATION_RULE_ID: fdrl_01X43UXv619GfAJo9uLYaRNu
+      TDB_ORGANIZATION_ID: 95e6eb5d-4f59-4cf4-bf9f-7e2b1a6e4e86
+      TDB_SERVICE_ACCOUNT_ID: svac_015KPPaQXqAVtkMnxMp8v1xz
+      TDB_WORKSPACE_ID: wrkspc_01JfuespbtHXoUBP7fAr6uuG
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - name: Run
+        run: |
+          set -euo pipefail
+          pip install -q "anthropic>=2.25"
+          REQ=$(git diff --name-only --diff-filter=A HEAD~1 HEAD -- 'tools/tdb/vrun/*.json' | sort | tail -1)
+          test -n "$REQ" || { echo "no new request file"; exit 1; }
+          echo "request: $REQ"
+          cd tools/tdb && python3 verify.py "../../$REQ"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tdbv-${{ github.run_id }}", path: tools/tdb/res/, retention-days: 14, if-no-files-found: ignore}
