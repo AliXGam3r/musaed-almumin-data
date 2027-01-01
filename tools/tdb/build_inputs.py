@@ -27,6 +27,14 @@ def surah(taf, s):
     return _C[k]
 def build(cid):
     taf = cid.split('-')[0]; J = JOBS[cid]; blocks = []
+    if J.get('m') == 'full':      # الجولة الثانية: نص الوحدة كاملاً، والمطلوب آيات محددة والباقي للسياق
+        for s, a1, a2, req in J['u']:
+            arr = surah(taf, s); t = arr[a1 - 1]
+            if any(arr[a - 1] != t for a in range(a1, a2 + 1)): raise SystemExit(f'{cid}: unit {s}:{a1}-{a2} is not one text')
+            hd = f'### سورة {P.SN[s-1]} ({s}) | الآيات {a1}' + (f'-{a2}' if a2 > a1 else '')
+            ay = '\n'.join((f'[{s}:{a}] ' if a in req else f'({s}:{a}) ') + P.AYT[f'{s}:{a}'] for a in range(a1, a2 + 1))
+            blocks.append(hd + '\n' + ay + '\n--- نص التفسير (كامل) ---\n' + '\n'.join(P.plain(x) for x in P.paras(t)) + '\n')
+        return '\n'.join(blocks).encode('utf8')
     for s, a1, a2 in J['u']:
         arr = surah(taf, s); t = arr[a1 - 1]
         if any(arr[a - 1] != t for a in range(a1, a2 + 1)): raise SystemExit(f'{cid}: unit {s}:{a1}-{a2} is not one text')

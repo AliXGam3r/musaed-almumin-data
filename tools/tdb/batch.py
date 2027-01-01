@@ -113,7 +113,7 @@ def collect(client):
             open(f'{RES}/usage.jsonl', 'a').write(json.dumps(rec) + '\n')
             try:
                 if m.stop_reason != 'end_turn': raise ValueError('stop=' + str(m.stop_reason))
-                exp = [f'{s_}:{a}' for s_, a1, a2 in JOBS[cid]['u'] for a in range(a1, a2 + 1)]
+                exp = [f'{u[0]}:{a}' for u in JOBS[cid]['u'] for a in (u[3] if JOBS[cid].get('m') == 'full' else range(u[1], u[2] + 1))]
                 A, N = parse(text, exp)
                 os.makedirs(f'{RES}/out/{taf}', exist_ok=True); os.makedirs(f'{RES}/notes', exist_ok=True)
                 json.dump(A, open(f'{RES}/out/{taf}/{name}.json', 'w', encoding='utf8'), ensure_ascii=False, indent=0)

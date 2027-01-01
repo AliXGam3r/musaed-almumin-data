@@ -1,0 +1,1 @@
+{"action": "submit", "files": ["bg-x001", "bg-x002", "bg-x003", "ik-x001", "ik-x002", "ik-x003", "ik-x004", "ik-x005", "qr-x001", "qr-x002", "qr-x003", "qr-x004", "qr-x005", "tb-x001", "tb-x002", "ws-x001"], "max_bytes": 3000000, "wait_minutes": 90, "max_tokens": 64000, "chunk": 16}
