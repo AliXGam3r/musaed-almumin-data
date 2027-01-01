@@ -34,7 +34,9 @@ def units():
     return U
 def params(chunk):
     body = '\n'.join(f'[{i + 1}] {t}' for i, (_, _, t) in enumerate(chunk))
-    return {'model': MODEL, 'max_tokens': 6000, 'system': SYS, 'messages': [{'role': 'user', 'content': body}]}
+    p = {'model': MODEL, 'max_tokens': int(REQ.get('max_tokens') or 20000), 'system': SYS, 'messages': [{'role': 'user', 'content': body}]}
+    if REQ.get('effort'): p['output_config'] = {'effort': REQ['effort']}
+    return p
 def parse(text, chunk):
     out = {}
     for ln in text.split('\n'):
@@ -50,7 +52,10 @@ if __name__ == '__main__':
     chunks = [U[i:i + PER] for i in range(0, len(U), PER)]; print('units', len(U), 'requests', len(chunks), 'model', MODEL)
     c = make_client()
     if ACTION == 'test':
-        m = c.messages.create(**params(chunks[0])); text = ''.join(x.text for x in m.content if x.type == 'text'); P = parse(text, chunks[0])
+        try: m = c.messages.create(**params(chunks[0]))
+        except anthropic.BadRequestError as e:
+            print('bad request with these params:', str(e)[:300]); REQ.pop('effort', None); m = c.messages.create(**params(chunks[0])); print('ok without output_config')
+        text = ''.join(x.text for x in m.content if x.type == 'text'); P = parse(text, chunks[0])
         print('usage in/out', m.usage.input_tokens, m.usage.output_tokens, 'stop', m.stop_reason, 'parsed', len(P), 'of', len(chunks[0]))
         json.dump({'raw': text, 'parsed': P, 'src': {u: t for u, _, t in chunks[0]}}, open(f'{RES}/test.json', 'w', encoding='utf8'), ensure_ascii=False, indent=1); sys.exit(0)
     if int(os.environ.get('GITHUB_RUN_ATTEMPT') or 1) > 1: raise SystemExit('refusing to re-submit on a re-run')
