@@ -1,0 +1,1 @@
+{"action":"verify","prompt":"ADJ.md","model":"claude-fable-5-2","effort":"high","max_tokens":16000,"payload":"vrun/adj1.items.json.gz","max_bytes":16000000,"chunk":400,"wait_minutes":280}

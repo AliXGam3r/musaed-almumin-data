@@ -2,6 +2,7 @@
 #   verify.py <ملف الطلب.json> [--src مجلد محلي للتجربة]
 #   الطلب: {"action":"verify","model","effort","max_tokens","wait_minutes","max_bytes","dry",
 #           "groups":[…] أو "payload":"vrun/اسم.json.gz" (فيه {"groups":[…]})، "batches":[معرّفات] لجمع نتائج دفعات أُرسلت من قبل}
+#   التحكيم: الطلب نفسه مع "prompt":"ADJ.md" ووحدات فيها "obj":{آية:اعتراض المدقق}؛ المخرج «صحيح» أو «تعديل | النص النهائي»
 #   المجموعة: {"taf","units":[{"cid","i","sum":{آية:خلاصة}} أو {"taf","u":[سورة,من,إلى,[الآيات المطلوبة]],"sum":{…}}]}
 # لا يُطبع أي رمز دخول ولا أي نص تفسير.
 import json, os, re, sys, time, hashlib, gzip
@@ -34,6 +35,8 @@ def block_of(taf, u):
         blk = hd + '\n' + ay + '\n--- نص التفسير (كامل) ---\n' + '\n'.join(P.plain(x) for x in P.paras(t)) + '\n'
     have = set(re.findall(r'(?m)^\[(\d+:\d+)\] ', blk))
     if have != want: raise SystemExit(f'unit keys differ {u.get("cid") or u.get("u")}')
+    if u.get('obj'):      # تحكيم: الخلاصة الحالية واعتراض المدقق عليها
+        return blk.rstrip() + '\n=== خلاصات واعتراضات ===\n' + '\n'.join(f'[{k}] {v.strip() or "(فارغة)"}\nاعتراض المدقق: {u["obj"][k]}' for k, v in u['sum'].items())
     return blk.rstrip() + '\n=== خلاصات للتدقيق ===\n' + '\n'.join(f'[{k}] {v.strip() or "(فارغة)"}' for k, v in u['sum'].items())
 def build():
     reqs = []; exp = {}; tot = 0

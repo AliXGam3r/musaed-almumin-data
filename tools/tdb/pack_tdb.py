@@ -2,7 +2,9 @@
 #   pack_tdb.py <رقم الإصدار> <مجلد الإخراج> --src <مجلد التفاسير المحلي أو url> [--fw <مجلد نتائج الفوائد: صفحة.json>]
 # الملفات داخل الحزمة:
 #   m.json                 وصف الحزمة والمصادر
-#   t/<slug>/<سورة>.json   {"t":[نص لكل آية أو ""], "vb":[أرقام آيات منقولة بنصها]}   (الميسّر والمختصر: النص كاملاً كما هو)
+#   t/<slug>/<سورة>.json   {"t":[نص لكل آية أو ""], "vb":[أرقام آيات منقولة بنصها], "gr":{"أول آية":آخر آية}}   (الميسّر والمختصر: النص كاملاً كما هو)
+#                          gr: التفسير يجمع هذه الآيات في معنى واحد؛ نصه عند أولاها وبقيتها ""
+#   i/<سورة>.json          [[عنوان، [بنود]] …] «تسمية السورة» و«من مقاصد السورة» من «التفسير الميسّر» (كانت ملحقة بتفسير أول آية)
 #   f/<سورة>.json          [[فائدة، …] لكل آية]   الفائدة التي تبدأ بـ * منقولة بنصّها من كتاب «المختصر»، وغيرها مُعدّة آلياً من التفاسير
 import json, os, sys, gzip, hashlib, struct, re, glob, urllib.request, zstandard as zstd
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -29,13 +31,41 @@ def flush(parts, cap=900_000):      # كتل بحجم معتدل: فتح سور�
         if cur and n + len(d) > cap: block(cur); cur = []; n = 0
         cur.append((p, d)); n += len(d)
     if cur: block(cur)
-stat = {}
+def intro_split(t):      # الميسّر: «تسمية السورة» و«من مقاصد السورة» ثم «[التفسير]» قبل تفسير أول آية (ومع كل آيات مجموعتها)
+    ps = [x.strip() for x in t.split('\n\n') if x.strip()]
+    if not ps or ps[0] != 'تسمية السورة': return None, t
+    if '[التفسير]' in ps: i = ps.index('[التفسير]'); return ps[:i], '\n\n'.join(ps[i + 1:])
+    return ps[:-1], ps[-1]
+stat = {}; INTRO = {}; ngr = {}
 for slug, name in FULL:
-    parts = []; n = 0
+    parts = []; n = 0; ngr[slug] = 0
     for s in range(1, 115):
-        arr = get(slug, s); assert len(arr) == AYS[s - 1], (slug, s)
-        t = [clean(x) for x in arr]; n += sum(1 for x in t if x); parts.append((f't/{slug}/{s}.json', J({'t': t})))
+        arr = get(slug, s); assert len(arr) == AYS[s - 1], (slug, s); t = []
+        for i, x in enumerate(arr):
+            hd, bd = intro_split(x)
+            if hd is not None:
+                sec = []
+                for h in hd:
+                    if h.startswith('•'): assert sec, (slug, s); sec[-1][1].append(clean(h.lstrip('•')))
+                    else: sec.append([clean(h), []])
+                assert [h for h, _ in sec] == ['تسمية السورة', 'من مقاصد السورة'] and all(b for _, b in sec), (slug, s, i)
+                if s in INTRO: assert INTRO[s] == sec, (slug, s, i)
+                else: assert i == 0, (slug, s, i); INTRO[s] = sec
+            t.append(clean(bd))
+        assert all(t), (slug, s); gr = {}; i = 0
+        while i < len(t):        # آيات متتالية بتفسير واحد: يبقى النص عند أولاها
+            j = i
+            while j + 1 < len(t) and t[j + 1] == t[i]: j += 1
+            if j > i:
+                gr[str(i + 1)] = j + 1; ngr[slug] += 1
+                for x in range(i + 1, j + 1): t[x] = ''
+            i = j + 1
+        o = {'t': t}
+        if gr: o['gr'] = gr
+        n += sum(1 for x in t if x); parts.append((f't/{slug}/{s}.json', J(o)))
     flush(parts); stat[slug] = n
+assert sorted(INTRO) == list(range(1, 115)), len(INTRO)
+flush([(f'i/{s}.json', J(INTRO[s])) for s in range(1, 115)])
 for slug, name in SUM:
     d = json.load(gzip.open(f'{ROOT}/tdb/{slug}.v1.json.gz', 'rt', encoding='utf8')); parts = []; n = 0
     for s in range(1, 115):
@@ -55,9 +85,12 @@ if FW:
             s, a = map(int, k.split(':'))
             for it in items:
                 if it.startswith('*'): F[s][a - 1].append('*' + bk[int(it[1:]) - 1]); nb += 1
-                else: F[s][a - 1].append(re.sub(r'\s+', ' ', it).strip()); na += 1
+                else:
+                    x = re.sub(r'\s+', ' ', it).strip()
+                    if x and x[-1] not in '.!؟…»': x += '.'
+                    F[s][a - 1].append(x); na += 1
 flush([(f'f/{s}.json', J(F[s])) for s in range(1, 115)])
-meta = {'v': PV, 'src': [{'k': k, 'n': n, 'full': 1} for k, n in FULL] + [{'k': k, 'n': n} for k, n in SUM], 'fw': {'pages': npg, 'book': nb, 'ai': na, 'src': BOOK['src']}, 'n': stat}
+meta = {'v': PV, 'src': [{'k': k, 'n': n, 'full': 1} for k, n in FULL] + [{'k': k, 'n': n} for k, n in SUM], 'fw': {'pages': npg, 'book': nb, 'ai': na, 'src': BOOK['src']}, 'n': stat, 'intro': 'ar-tafsir-muyassar', 'gr': ngr}
 block([('m.json', J(meta))])
 idx = zstd.ZstdCompressor(level=19).compress(J({'v': PV, 'name': 'tdb', 'blocks': blocks, 'files': files}))
 fn = f'{O}tdb.v{PV}.mpk'; h = hashlib.sha256()
