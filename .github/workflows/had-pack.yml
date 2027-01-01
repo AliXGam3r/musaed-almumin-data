@@ -1,0 +1,29 @@
+# يبني حِزم قسم الأحاديث (للتنزيل والعمل بلا إنترنت) من had/v2 ويرفعها إلى d/hadp/ على خادمنا
+name: had-pack
+on:
+  workflow_dispatch: {}
+permissions: {contents: read}
+concurrency: {group: had-pack, cancel-in-progress: false}
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          pip install -q zstandard awscli
+          python3 tools/had/pack.py had/ out_hadp/
+          ls -la out_hadp
+      - name: Upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.DO_SPACES_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          EP=$(python3 -c "import json;print(json.load(open('audio-config.json'))['endpoint'])")
+          B=$(python3 -c "import json;print(json.load(open('audio-config.json'))['bucket'])")
+          for f in out_hadp/*.mpk; do
+            aws s3 cp "$f" "s3://$B/d/hadp/$(basename $f)" --acl public-read --content-type application/octet-stream --cache-control "public, max-age=31536000, immutable" --only-show-errors --endpoint-url "$EP"
+          done
+          aws s3 cp out_hadp/manifest.json "s3://$B/d/hadp/manifest.json" --acl public-read --content-type application/json --cache-control "no-cache" --only-show-errors --endpoint-url "$EP"
