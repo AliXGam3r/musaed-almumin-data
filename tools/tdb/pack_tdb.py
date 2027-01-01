@@ -1,5 +1,5 @@
 # حزمة قسم «التدبّر» (MPK1): المعنى المختصر لكل آية من ثمانية مصادر + فائدة كل آية. تُنزَّل عند أول دخول للقسم وتُحذف متى شاء المستخدم.
-#   pack_tdb.py <رقم الإصدار> <مجلد الإخراج> --src <مجلد التفاسير المحلي أو url> [--fw <مجلد نتائج الفوائد: صفحة.json>]
+#   pack_tdb.py <رقم الإصدار> <مجلد الإخراج> --src <مجلد التفاسير المحلي أو url> [--fw <مجلد نتائج الفوائد: صفحة.json>] [--sumv <إصدار حِزم الخلاصات tdb/ar-*.vN.json.gz، الافتراضي 1>]
 # الملفات داخل الحزمة:
 #   m.json                 وصف الحزمة والمصادر
 #   t/<slug>/<سورة>.json   {"t":[نص لكل آية أو ""], "vb":[أرقام آيات منقولة بنصها], "gr":{"أول آية":آخر آية}}   (الميسّر والمختصر: النص كاملاً كما هو)
@@ -9,6 +9,7 @@
 import json, os, sys, gzip, hashlib, struct, re, glob, urllib.request, zstandard as zstd
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
 PV = int(sys.argv[1]); O = sys.argv[2].rstrip('/') + '/'; os.makedirs(O, exist_ok=True)
+SUMV = int(sys.argv[sys.argv.index('--sumv') + 1]) if '--sumv' in sys.argv else 1
 SRC = sys.argv[sys.argv.index('--src') + 1].rstrip('/') + '/'; FW = sys.argv[sys.argv.index('--fw') + 1].rstrip('/') + '/' if '--fw' in sys.argv else None
 AYS = [7,286,200,176,120,165,206,75,129,109,123,111,43,52,99,128,111,110,98,135,112,78,118,64,77,227,93,88,69,60,34,30,73,54,45,83,182,88,75,85,54,53,89,59,37,35,38,29,18,45,60,49,62,55,78,96,29,22,24,13,14,11,11,18,12,12,30,52,52,44,28,28,20,56,40,31,50,40,46,42,29,19,36,25,22,17,19,26,30,20,15,21,11,8,8,19,5,8,8,11,11,8,3,9,5,4,7,3,6,3,5,4,5,6]
 FULL = [('ar-tafsir-muyassar', 'التفسير الميسّر'), ('ar-tafsir-al-mukhtasar', 'المختصر في التفسير')]
@@ -67,7 +68,7 @@ for slug, name in FULL:
 assert sorted(INTRO) == list(range(1, 115)), len(INTRO)
 flush([(f'i/{s}.json', J(INTRO[s])) for s in range(1, 115)])
 for slug, name in SUM:
-    d = json.load(gzip.open(f'{ROOT}/tdb/{slug}.v1.json.gz', 'rt', encoding='utf8')); parts = []; n = 0
+    d = json.load(gzip.open(f'{ROOT}/tdb/{slug}.v{SUMV}.json.gz', 'rt', encoding='utf8')); parts = []; n = 0
     for s in range(1, 115):
         t = d['t'][str(s)]; assert len(t) == AYS[s - 1]; o = {'t': t}; n += sum(1 for x in t if x)
         if d.get('vb', {}).get(str(s)): o['vb'] = d['vb'][str(s)]
@@ -90,7 +91,7 @@ if FW:
                     if x and x[-1] not in '.!؟…»': x += '.'
                     F[s][a - 1].append(x); na += 1
 flush([(f'f/{s}.json', J(F[s])) for s in range(1, 115)])
-meta = {'v': PV, 'src': [{'k': k, 'n': n, 'full': 1} for k, n in FULL] + [{'k': k, 'n': n} for k, n in SUM], 'fw': {'pages': npg, 'book': nb, 'ai': na, 'src': BOOK['src']}, 'n': stat, 'intro': 'ar-tafsir-muyassar', 'gr': ngr}
+meta = {'v': PV, 'src': [{'k': k, 'n': n, 'full': 1} for k, n in FULL] + [{'k': k, 'n': n} for k, n in SUM], 'fw': {'pages': npg, 'book': nb, 'ai': na, 'src': BOOK['src']}, 'n': stat, 'intro': 'ar-tafsir-muyassar', 'gr': ngr, 'sumv': SUMV}
 block([('m.json', J(meta))])
 idx = zstd.ZstdCompressor(level=19).compress(J({'v': PV, 'name': 'tdb', 'blocks': blocks, 'files': files}))
 fn = f'{O}tdb.v{PV}.mpk'; h = hashlib.sha256()
