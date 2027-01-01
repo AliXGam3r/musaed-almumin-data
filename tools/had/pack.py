@@ -47,6 +47,7 @@ for k in MAIN:
 for k in LIB:
     for p in sorted(glob.glob(f'{V}c/{k}/*.gz'),key=num):lib.add(f'c/{k}/{os.path.basename(p)}',rd(p))
 # 3) فهارس الكلمات والعبارات: تُقسم بين الأساسي والمكتبة
+for pk in (core,lib):pk.flush();pk.bs=256<<10      # الفهارس تُقرأ عشوائياً: كتل أصغر لتُفك بسرعة
 for sub in ('s','b'):
     for p in sorted(glob.glob(f'{V}{sub}/*.gz'),key=num):
         a,b=split_post(p);n=os.path.basename(p);core.add(f'{sub}/{n}',a);lib.add(f'{sub}L/{n}',b)
