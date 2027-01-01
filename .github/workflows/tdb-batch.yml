@@ -1,0 +1,53 @@
+# خلاصات «التدبّر» عبر Claude API على دفعات (نصف السعر). يعمل عند إضافة ملف طلب في tools/tdb/run/
+# الدخول بهوية GitHub (OIDC) عبر قاعدة الاتحاد musaed-tdb في Claude Console: لا يوجد أي مفتاح مخزَّن في المستودع.
+# المعرّفات أدناه أرقام تعريف لا أسرار: القاعدة لا تقبل إلا دفعاً (push) إلى main في هذا المستودع.
+name: tdb-batch
+on:
+  push:
+    branches: [main]
+    paths: ['tools/tdb/run/*.json']
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: tdb-batch
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TDB_FEDERATION_RULE_ID: fdrl_01X43UXv619GfAJo9uLYaRNu
+      TDB_ORGANIZATION_ID: 95e6eb5d-4f59-4cf4-bf9f-7e2b1a6e4e86
+      TDB_SERVICE_ACCOUNT_ID: svac_015KPPaQXqAVtkMnxMp8v1xz
+      TDB_WORKSPACE_ID: wrkspc_01JfuespbtHXoUBP7fAr6uuG
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the requests added by this push
+        run: |
+          set -euo pipefail
+          pip install -q 'anthropic>=2.25,<3'
+          git diff --name-only --diff-filter=A HEAD~1 HEAD -- 'tools/tdb/run/*.json' | sort > /tmp/reqs.txt
+          echo "requests:"; cat /tmp/reqs.txt
+          cd tools/tdb
+          while read -r f; do
+            [ -n "$f" ] || continue
+            act=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('action',''))" "$GITHUB_WORKSPACE/$f")
+            if [ "$act" = "submit" ]; then
+              ids=$(python3 -c "import json,sys;print(','.join(json.load(open(sys.argv[1]))['files']))" "$GITHUB_WORKSPACE/$f")
+              python3 build_inputs.py "$ids"
+            fi
+            python3 batch.py "$GITHUB_WORKSPACE/$f"
+          done < /tmp/reqs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tdb-${{ github.run_id }}
+          path: tools/tdb/res/
+          retention-days: 7
+          if-no-files-found: ignore

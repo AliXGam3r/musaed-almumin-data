@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+tim/trim/
+
+# خلاصات التدبّر: ملفات وسيطة لا تُرفع
+tools/tdb/in/
+tools/tdb/res/
+tools/tdb/__pycache__/
