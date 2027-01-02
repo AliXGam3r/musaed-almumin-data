@@ -5,11 +5,14 @@ from safetensors.torch import load_file,save_file
 from modeling import HifzStudent,PHONEMES
 SYM={c:i+1 for i,c in enumerate(PHONEMES)}
 def build(weights=None):
-    cfg=WhisperConfig(vocab_size=51865,num_mel_bins=80,d_model=512,encoder_layers=6,encoder_attention_heads=8,encoder_ffn_dim=2048,
-                      decoder_layers=1,decoder_attention_heads=8,decoder_ffn_dim=2048,max_source_positions=1500,max_target_positions=448)
+    # حجم النموذج يُستنتج من ملف الأوزان (base: 6 طبقات×512، small: 12×768 …)
+    d,n=512,6;sd=load_file(weights) if weights else None
+    if sd:d=sd['enc.conv1.weight'].shape[0];n=1+max(int(k.split('.')[2]) for k in sd if k.startswith('enc.layers.'))
+    cfg=WhisperConfig(vocab_size=51865,num_mel_bins=80,d_model=d,encoder_layers=n,encoder_attention_heads=d//64,encoder_ffn_dim=4*d,
+                      decoder_layers=1,decoder_attention_heads=d//64,decoder_ffn_dim=4*d,max_source_positions=1500,max_target_positions=448)
     m=HifzStudent(WhisperModel(cfg).encoder)
     if weights:
-        sd=load_file(weights);miss=m.load_state_dict(sd,strict=True)
+        miss=m.load_state_dict(sd,strict=True)
     return m
 _fe=None
 def mel_of(audio,lead=0.4):
